@@ -18,13 +18,16 @@ which resolves/builds/diffs exactly like the Day-7 recompute -- no AI in this
 loop, same "the reason changes, geometry follows deterministically" guarantee
 `pipeline.run_spec` already carries.
 
-CONFORMANCE VALIDATION (design brief §4): NOT YET BUILT for the fastener/plate
-families -- only the bracket family gets a real validate.validate() check
-here (reusing the existing, machine-gated validator unchanged). The other two
-families report `validation: {"verdict": "NOT_MODELLED", ...}` honestly rather
-than a fabricated pass. Repointing validate.py to genuine cross-family
-conformance checks is future work, named explicitly so it isn't silently
-skipped.
+CONFORMANCE VALIDATION (design brief §4; real for 3 of 5 families as of the
+2026-07-14 checkpoint): `bracket` reuses `validate.validate()` unchanged
+(machine-gated, untouched). `plate`/`shaft_collar` get NEW, real conformance
+checks (`plate_family.check_plate_conformance`,
+`shaft_collar_family.check_collar_conformance`) reusing validate.py's generic
+geometry probes -- declared reuse, not a validate.py edit. `fastener`/
+`hex_nut` report `validation: {"verdict": "NOT_MODELLED", ...}` PERMANENTLY
+(2026-07-14: reclassified OUT-OF-CORE architecture proofs, no fab-shop order
+exists for them, so no further conformance investment) -- an explicit
+decision, not silently-skipped future work.
 
 OWNERSHIP: sole home of `run_family_spec`, `apply_delta`, `edit_and_recompute`
 (per CODEBASE_MAP.md).
@@ -92,14 +95,27 @@ def run_family_spec(family: str, spec: dict) -> dict:
     if family == "bracket":
         report = _validate_bracket(part, spec)
         validation, validation_passed = report.to_dict(), report.all_passed()
+    elif family == "plate":
+        from plate_family import check_plate_conformance
+        report = check_plate_conformance(part, spec)
+        validation, validation_passed = report.to_dict(), report.all_passed()
+    elif family == "shaft_collar":
+        from shaft_collar_family import check_collar_conformance
+        report = check_collar_conformance(part, spec)
+        validation, validation_passed = report.to_dict(), report.all_passed()
     else:
-        # Conformance validation (design brief §4) is not yet built for this
-        # family -- say so honestly rather than fabricate a pass.
+        # fastener/hex_nut: PERMANENTLY NOT_MODELLED (2026-07-14 checkpoint --
+        # OUT-OF-CORE architecture proofs, no fab-shop order exists for these
+        # parts, so no further conformance investment). Not "future work" the
+        # way this note previously read -- an explicit, standing decision.
         validation = {"verdict": "NOT_MODELLED",
-                     "note": f"independent conformance validation for the "
-                             f"{family!r} family is future work (design brief "
-                             "§4); this build's geometry is unchecked beyond "
-                             "the STEP round-trip + one-solid/positive-volume "
+                     "note": f"the {family!r} family is an OUT-OF-CORE "
+                             "architecture proof (2026-07-14 strategic "
+                             "checkpoint), not product-surface coverage -- "
+                             "conformance validation is permanently "
+                             "deprioritized for it, not deferred. This "
+                             "build's geometry is unchecked beyond the STEP "
+                             "round-trip + one-solid/positive-volume "
                              "guarantee export_and_validate already gives."}
         validation_passed = None
 
@@ -147,7 +163,8 @@ if __name__ == "__main__":
     assert b_env["volume_mm3"] > 0
     assert os.path.exists(b_env["step_path"])
 
-    # --- fastener family: a real build; validation honestly NOT_MODELLED -----
+    # --- fastener family: a real build; validation PERMANENTLY NOT_MODELLED --
+    # (out-of-core architecture proof, 2026-07-14 -- not future work)
     f_spec = sku_to_spec("SHCS-M4x16")
     f_env = run_family_spec("fastener", f_spec)
     assert f_env["status"] == "ok"
@@ -155,23 +172,28 @@ if __name__ == "__main__":
     assert f_env["validation_passed"] is None
     assert os.path.exists(f_env["step_path"])
 
-    # --- plate family: a real build ------------------------------------------
+    # --- plate family: a real build + REAL conformance validation (2026-07-14)
     p_spec = sku_to_spec("PLATE-VESA75")
     p_env = run_family_spec("plate", p_spec)
     assert p_env["status"] == "ok"
+    assert p_env["validation"]["verdict"] == "PASS"
+    assert p_env["validation_passed"] is True
     assert os.path.exists(p_env["step_path"])
 
-    # --- hex_nut family: a real build (proves the hex-prism path end to end) -
+    # --- hex_nut family: a real build; validation PERMANENTLY NOT_MODELLED ---
+    # (out-of-core architecture proof, 2026-07-14 -- not future work)
     n_spec = sku_to_spec("NUT-M5")
     n_env = run_family_spec("hex_nut", n_spec)
     assert n_env["status"] == "ok"
     assert n_env["validation"]["verdict"] == "NOT_MODELLED"
     assert os.path.exists(n_env["step_path"])
 
-    # --- shaft_collar family: a real build ------------------------------------
+    # --- shaft_collar family: a real build + REAL conformance (2026-07-14) ---
     c_spec = sku_to_spec("COLLAR-BORE10")
     c_env = run_family_spec("shaft_collar", c_spec)
     assert c_env["status"] == "ok"
+    assert c_env["validation"]["verdict"] == "PASS"
+    assert c_env["validation_passed"] is True
     assert os.path.exists(c_env["step_path"])
 
     # --- REFUSAL: an unknown reason refuses cleanly, no crash, no build -------
@@ -209,15 +231,27 @@ if __name__ == "__main__":
     assert ref["after"]["status"] == "refused" and ref["diff"] is None
 
     # --- a shaft_collar edit-delta: BORE8 -> BORE10, real geometry change -----
+    # AND the edited part re-passes real conformance -- not just a rebuild.
     collar8_spec = sku_to_spec("COLLAR-BORE8")
     cr = edit_and_recompute("shaft_collar", collar8_spec, {"bore.designation": "BORE10"})
     assert cr["before"]["status"] == "ok" and cr["after"]["status"] == "ok"
+    assert cr["before"]["validation"]["verdict"] == "PASS"
+    assert cr["after"]["validation"]["verdict"] == "PASS"
     cchanged = {c["name"] for c in cr["diff"]["changed"]}
     assert "bore_mm" in cchanged and "outer_dia_mm" in cchanged
     assert cr["before"]["volume_mm3"] != cr["after"]["volume_mm3"]
 
+    # --- a plate edit-delta re-passes real conformance too --------------------
+    pr = edit_and_recompute("plate", p_spec, {"pattern.standard": "VESA100"})
+    assert pr["before"]["validation"]["verdict"] == "PASS"
+    assert pr["after"]["validation"]["verdict"] == "PASS"
+
     print("catalog_pipeline.py self-tests passed (all 5 families build for "
-          "real, including the hex-prism and annulus geometry paths; "
+          "real, including the hex-prism and annulus geometry paths; real "
+          "conformance validation now PASSES for bracket/plate/shaft_collar "
+          "(3 of 3 product-surface families) after both a plain build AND an "
+          "edit-delta recompute; "
           "refusals are clean; the edit-delta loop recomputes and diffs "
-          "correctly, with an honest NOT_MODELLED validation label on "
-          "families that don't have conformance checking yet).")
+          "correctly, with an honest NOT_MODELLED validation label -- "
+          "PERMANENTLY, not pending -- on the two out-of-core architecture-"
+          "proof families (fastener/hex_nut)).")

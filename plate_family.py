@@ -158,6 +158,90 @@ def build_plate(spec):
 
 
 # ===========================================================================
+# 4. CONFORMANCE VALIDATION  (design brief §4; 2026-07-14 checkpoint, next-work
+#    #2 of bracket->plate->shaft_collar). Two provable claims, same as
+#    validate.py's bracket check: (a) UNCHANGED WHERE NOT EDITED -- the built
+#    solid's geometry matches what the CURRENT (possibly edited) reasons say
+#    it must be, independently re-derived and measured off the real solid,
+#    never trusted from build_plate's own numbers; (b) CORRECT WHERE EDITED --
+#    since every dimension here is looked up directly from the governing
+#    standard's table for whatever pattern designation is CURRENTLY in the
+#    spec, re-deriving "expected" from current reasons and then MEASURING the
+#    actual solid against it proves the edit was honoured correctly, not just
+#    that resolve_plate() claims it was.
+#
+# REUSE, NOT REIMPLEMENTATION: imports validate.py's generic geometry probes
+# (`_material_at`, `_ring_all_material`) and its `Check`/`Report` shapes --
+# these are family-agnostic (part/point/axis in, material-or-void out), not
+# bracket-specific logic, so importing them is declared reuse of the same
+# kind as `day3_bracket.export_and_validate`. validate.py itself is NOT
+# edited (Layer 1, machine-gated -- do not blind-edit); this only imports
+# from it. `_expected_plate()` here is NEW, plate-specific -- validate.py's
+# own `_expected()` is bracket-topology-specific and stays untouched.
+# ===========================================================================
+def _expected_plate(values):
+    g = {k: values[k].value for k in values}
+    sx, sy = g["spacing_x_mm"], g["spacing_y_mm"]
+    hd, margin, t = g["hole_dia_mm"], g["edge_margin_mm"], g["thickness_mm"]
+    plate_w = sx + 2 * margin
+    plate_h = sy + 2 * margin
+    holes = [(hx * sx / 2, hy * sy / 2, hd / 2) for hx in (-1, 1) for hy in (-1, 1)]
+    return dict(plate_w=plate_w, plate_h=plate_h, t=t, holes=holes, hd=hd)
+
+
+def check_plate_conformance(part, spec):
+    """(part, spec) -> validate.Report. Mirrors validate.validate()'s
+    discipline exactly, pointed at the plate family."""
+    from validate import Report, _material_at, _ring_all_material
+    from math import isclose as _isclose
+
+    rep = Report()
+    res = resolve_plate(spec)
+    rep.add("reasons resolved", res.ok(),
+            "every reason the spec names must be understood",
+            "all reasons resolved" if res.ok()
+            else "unresolved: " + ", ".join(f"{k}={v}" for k, v in res.unresolved))
+    if not res.ok():
+        return rep
+
+    E = _expected_plate(res.values)
+    plate_w, plate_h, t = E["plate_w"], E["plate_h"], E["t"]
+
+    # (a)+(b): overall extents match the CURRENT reasons' composition.
+    bb = part.bounding_box()
+    got = (bb.size.X, bb.size.Y, bb.size.Z)
+    want = (plate_w, plate_h, t)
+    bbox_ok = all(_isclose(a, b, abs_tol=0.05) for a, b in zip(got, want))
+    rep.add("bounding box matches reasons", bbox_ok,
+            "overall plate size is a composition of the pattern + margin reasons",
+            f"got {tuple(round(v,2) for v in got)} vs want {tuple(round(v,2) for v in want)} mm")
+
+    # (a)+(b): no missing/extra material -- real volume vs reason-derived.
+    from math import pi
+    expected_vol = plate_w * plate_h * t - sum(pi * hr ** 2 * t for _, _, hr in E["holes"])
+    actual_vol = part.volume
+    vol_ok = _isclose(expected_vol, actual_vol, rel_tol=2e-3)
+    rep.add("no missing material (volume)", vol_ok,
+            "fused solid minus its holes must equal what the reasons add up to",
+            f"expected {expected_vol:.1f} vs actual {actual_vol:.1f} mm^3 "
+            f"(diff {abs(expected_vol - actual_vol):.2f})")
+
+    # (a)+(b): every mounting hole present, on pattern, surrounded by material.
+    for i, (hx, hy, hr) in enumerate(E["holes"], 1):
+        axis = _material_at(part, (hx, hy, t / 2))
+        ring = _ring_all_material(part, hx, hy, hr, "xy", t / 2)
+        open_ok = axis < 1e-4
+        held_ok = ring is not None and ring > 0.05
+        passed = open_ok and held_ok
+        why = ("open at axis, solid all around" if passed else
+               f"axis NOT open (material {axis:.3f})" if not open_ok else
+               f"hole not surrounded by material (ring {ring:.3f})")
+        rep.add(f"mounting hole {i}/4", passed, f"hole pattern @ ({hx:.1f},{hy:.1f}) dia {2*hr:.2f}mm", why)
+
+    return rep
+
+
+# ===========================================================================
 # Self-tests -- run directly:  py -3.12 plate_family.py
 # ===========================================================================
 if __name__ == "__main__":
@@ -219,6 +303,50 @@ if __name__ == "__main__":
         raise AssertionError("expected PlateRefused for an unknown pattern")
     except PlateRefused:
         pass
+
+    # =====================================================================
+    # CONFORMANCE VALIDATION (design brief §4; 2026-07-14) -- a validator with
+    # no teeth is theatre, so prove it PASSES a real part and FAILS tampered
+    # ones, mirroring validate.py's own self-test discipline exactly.
+    # =====================================================================
+    repA = check_plate_conformance(partA, spec)
+    assert repA.all_passed(), "a genuinely correct plate must PASS conformance"
+    repB = check_plate_conformance(partB, spec2)
+    assert repB.all_passed()
+    repC = check_plate_conformance(partC, spec3)
+    assert repC.all_passed()
+
+    # --- TAMPER 1: validate the RIGHT part against the WRONG (edited) spec ---
+    # partA is VESA75; judge it against spec2 (VESA100) -- bbox/volume/hole
+    # positions were never edited on the actual solid, so this must FAIL.
+    repX = check_plate_conformance(partA, spec2)
+    assert not repX.all_passed(), "the wrong part for the (edited) spec must FAIL"
+
+    # --- TAMPER 2: a plate with one hole never cut (a builder that "forgot") -
+    def missing_one_hole(spec):
+        from build123d import BuildPart, Box as BBox, Cylinder, Locations, Mode
+        V = {k: dv.value for k, dv in resolve_plate(spec).values.items()}
+        sx, sy = V["spacing_x_mm"], V["spacing_y_mm"]
+        hd, margin, t = V["hole_dia_mm"], V["edge_margin_mm"], V["thickness_mm"]
+        pw, ph = sx + 2 * margin, sy + 2 * margin
+        with BuildPart() as bp:
+            with Locations((0, 0, t / 2)):
+                BBox(pw, ph, t)
+            xy = [(hx * sx / 2, hy * sy / 2) for hx in (-1, 1) for hy in (-1, 1)][:-1]  # drop one
+            with Locations(*[(x, y, t / 2) for x, y in xy]):
+                Cylinder(hd / 2, t + 4, mode=Mode.SUBTRACT)
+        return bp.part
+
+    repM = check_plate_conformance(missing_one_hole(spec), spec)
+    assert not repM.all_passed(), "a plate missing a hole must FAIL conformance"
+    by_name = {c.name: c for c in repM.checks}
+    failed_holes = [n for n, c in by_name.items() if n.startswith("mounting hole") and not c.passed]
+    assert len(failed_holes) == 1, "exactly the one dropped hole should fail, not all four"
+
+    print("plate_family.py conformance self-tests passed: 3 real parts PASS "
+          "(base + edited + rectangular), a part judged against the wrong "
+          "edited spec FAILS, and a part with one hole never cut FAILS on "
+          "exactly that hole -- the validator has teeth.")
 
     print("plate_family.py self-tests passed (VESA table; refuse-not-invent; "
           "VESA75->VESA100 recompute genuinely changes plate geometry; "

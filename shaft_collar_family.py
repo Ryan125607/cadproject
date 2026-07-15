@@ -138,6 +138,68 @@ def build_collar(spec):
 
 
 # ===========================================================================
+# 4. CONFORMANCE VALIDATION  (design brief §4; 2026-07-14 checkpoint, next-work
+#    #3 of bracket->plate->shaft_collar). Same two claims and same reuse
+#    discipline as plate_family.check_plate_conformance -- see its comment
+#    for the full rationale; not repeated here. Checks the collar BODY only
+#    (bore/OD/width), consistent with the module's own stated geometry
+#    simplification (no set-screw hole modelled yet).
+# ===========================================================================
+def _expected_collar(values):
+    g = {k: values[k].value for k in values}
+    return dict(bore=g["bore_mm"], od=g["outer_dia_mm"], w=g["width_mm"])
+
+
+def check_collar_conformance(part, spec):
+    """(part, spec) -> validate.Report."""
+    from validate import Report, _material_at, _ring_all_material
+    from math import isclose as _isclose, pi
+
+    rep = Report()
+    res = resolve_collar(spec)
+    rep.add("reasons resolved", res.ok(),
+            "every reason the spec names must be understood",
+            "all reasons resolved" if res.ok()
+            else "unresolved: " + ", ".join(f"{k}={v}" for k, v in res.unresolved))
+    if not res.ok():
+        return rep
+
+    E = _expected_collar(res.values)
+    bore, od, w = E["bore"], E["od"], E["w"]
+
+    # (a)+(b): overall extents match the CURRENT reasons' composition.
+    bb = part.bounding_box()
+    got = (bb.size.X, bb.size.Y, bb.size.Z)
+    want = (od, od, w)
+    bbox_ok = all(_isclose(a, b, abs_tol=0.05) for a, b in zip(got, want))
+    rep.add("bounding box matches reasons", bbox_ok,
+            "collar OD/width is a direct reading of the bore-class table",
+            f"got {tuple(round(v,2) for v in got)} vs want {tuple(round(v,2) for v in want)} mm")
+
+    # (a)+(b): no missing/extra material -- real volume vs reason-derived.
+    expected_vol = (pi * (od / 2) ** 2 - pi * (bore / 2) ** 2) * w
+    actual_vol = part.volume
+    vol_ok = _isclose(expected_vol, actual_vol, rel_tol=2e-3)
+    rep.add("no missing material (volume)", vol_ok,
+            "the annulus volume must equal what the reasons add up to",
+            f"expected {expected_vol:.1f} vs actual {actual_vol:.1f} mm^3 "
+            f"(diff {abs(expected_vol - actual_vol):.2f})")
+
+    # (a)+(b): the bore is genuinely open, and the wall around it is intact.
+    bore_open = _material_at(part, (0, 0, w / 2)) < 1e-4
+    rep.add("bore is open", bore_open,
+            f"bore diameter {bore:.2f}mm must actually be cut through",
+            "void at the bore centre" if bore_open else "material found where the bore should be")
+    ring = _ring_all_material(part, 0, 0, bore / 2, "xy", w / 2)
+    wall_ok = ring is not None and ring > 0.05
+    rep.add("wall intact around the bore", wall_ok,
+            f"OD {od:.2f}mm must leave real wall thickness around the {bore:.2f}mm bore",
+            f"ring probe found material {ring}" if ring is not None else "ring probe found nothing")
+
+    return rep
+
+
+# ===========================================================================
 # Self-tests -- run directly:  py -3.12 shaft_collar_family.py
 # ===========================================================================
 if __name__ == "__main__":
@@ -197,6 +259,57 @@ if __name__ == "__main__":
         raise AssertionError("expected CollarRefused for an unknown bore")
     except CollarRefused:
         pass
+
+    # =====================================================================
+    # CONFORMANCE VALIDATION (design brief §4; 2026-07-14) -- prove it PASSES
+    # real parts and FAILS tampered ones (a validator with no teeth is
+    # theatre), same discipline as plate_family.py / validate.py.
+    # =====================================================================
+    repA = check_collar_conformance(partA, spec)
+    assert repA.all_passed(), "a genuinely correct collar must PASS conformance"
+    repB = check_collar_conformance(partB, spec2)
+    assert repB.all_passed()
+    repC = check_collar_conformance(partC, spec3)
+    assert repC.all_passed()
+
+    # --- TAMPER 1: validate the RIGHT part against the WRONG (edited) spec ---
+    repX = check_collar_conformance(partA, spec2)  # BORE8 solid vs BORE12 spec
+    assert not repX.all_passed(), "the wrong part for the (edited) spec must FAIL"
+
+    # --- TAMPER 2: the bore never drilled (a builder that "forgot") ----------
+    def no_bore(spec):
+        from build123d import BuildPart, Cylinder, Locations
+        V = {k: dv.value for k, dv in resolve_collar(spec).values.items()}
+        od, w = V["outer_dia_mm"], V["width_mm"]
+        with BuildPart() as bp:
+            with Locations((0, 0, w / 2)):
+                Cylinder(od / 2, w)
+        return bp.part
+
+    repM = check_collar_conformance(no_bore(spec), spec)
+    assert not repM.all_passed(), "a collar with no bore must FAIL conformance"
+    by_name = {c.name: c for c in repM.checks}
+    assert not by_name["bore is open"].passed, "the missing-bore check must be the one that bites"
+
+    # --- TAMPER 3: bore drilled off-centre (wall thin on one side) -----------
+    def offcenter_bore(spec, dx=3.0):
+        from build123d import BuildPart, Cylinder, Locations, Mode
+        V = {k: dv.value for k, dv in resolve_collar(spec).values.items()}
+        bore, od, w = V["bore_mm"], V["outer_dia_mm"], V["width_mm"]
+        with BuildPart() as bp:
+            with Locations((0, 0, w / 2)):
+                Cylinder(od / 2, w)
+            with Locations((dx, 0, w / 2)):
+                Cylinder(bore / 2, w + 4, mode=Mode.SUBTRACT)
+        return bp.part
+
+    repO = check_collar_conformance(offcenter_bore(spec), spec)
+    assert not repO.all_passed(), "an off-centre bore must FAIL conformance"
+
+    print("shaft_collar_family.py conformance self-tests passed: 3 real parts "
+          "PASS (BORE8/BORE12/BORE10), a part judged against the wrong edited "
+          "spec FAILS, a never-drilled bore FAILS on exactly that check, and "
+          "an off-centre bore FAILS -- the validator has teeth.")
 
     print("shaft_collar_family.py self-tests passed (representative bore/OD/width "
           "table; refuse-not-invent; annulus geometry matches the analytic "

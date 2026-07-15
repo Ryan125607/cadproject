@@ -71,6 +71,8 @@ OWNERSHIP = {
     "build_nut":            {"hex_nut_family.py"},
     "resolve_collar":       {"shaft_collar_family.py"},
     "build_collar":         {"shaft_collar_family.py"},
+    "check_plate_conformance": {"plate_family.py"},   # design brief §4 (2026-07-14)
+    "check_collar_conformance": {"shaft_collar_family.py"},
     "sku_to_spec":          {"catalog.py"},
     "sku_info":             {"catalog.py"},
     "list_skus":            {"catalog.py"},

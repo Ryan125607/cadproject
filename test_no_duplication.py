@@ -73,6 +73,13 @@ OWNERSHIP = {
     "build_collar":         {"shaft_collar_family.py"},
     "check_plate_conformance": {"plate_family.py"},   # design brief §4 (2026-07-14)
     "check_collar_conformance": {"shaft_collar_family.py"},
+    # family 4 (2026-07-15): bearing_housing_family.py -- its radial hoop-
+    # stress wall model is a DECLARED second, independent owner of "a stress
+    # model" alongside rules.py's cantilever model (different physics, not a
+    # duplicate) -- see CODEBASE_MAP.md Layer 5.
+    "resolve_bearing_housing": {"bearing_housing_family.py"},
+    "build_bearing_housing":   {"bearing_housing_family.py"},
+    "check_bearing_housing_conformance": {"bearing_housing_family.py"},
     "sku_to_spec":          {"catalog.py"},
     "sku_info":             {"catalog.py"},
     "list_skus":            {"catalog.py"},

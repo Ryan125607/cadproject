@@ -40,6 +40,7 @@ import fastener_family
 import plate_family
 import hex_nut_family
 import shaft_collar_family
+import bearing_housing_family
 
 
 @dataclass(frozen=True)
@@ -156,6 +157,26 @@ _STATIC_TEMPLATES = {
             EditableField("set_screw.angle_deg", "Set screw position", "number", unit="deg"),
         ),
     ),
+    "bearing_housing": FamilyTemplate(
+        name="bearing_housing",
+        resolve_fn=bearing_housing_family.resolve_bearing_housing,
+        build_fn=bearing_housing_family.build_bearing_housing,
+        refused_exc=bearing_housing_family.BearingHousingRefused,
+        stem_prefix="bearing_housing",
+        editable_fields=(
+            EditableField("bearing.designation", "Bearing size", "choice",
+                         tuple(sorted(bearing_housing_family.BEARING))),
+            # the load case is the family's PRIMARY differentiated edit
+            # surface (2026-07-15, family 4) -- it genuinely moves the wall
+            # thickness through a real stress model, not a dropdown-
+            # equivalent afterthought. Absent, the wall falls back to the
+            # manufacturing floor (see resolve_bearing_housing's docstring).
+            EditableField("requirements.load_case", "Radial load", "choice",
+                         tuple(sorted(bearing_housing_family.RADIAL_LOAD_N))),
+            EditableField("mount.fastener", "Mounting bolt size", "choice",
+                         tuple(sorted(rules.ISO273_CLEARANCE))),
+        ),
+    ),
 }
 
 
@@ -220,7 +241,8 @@ def set_path(spec: dict, path: str, value) -> dict:
 # Self-tests -- run directly:  py -3.12 registry.py
 # ===========================================================================
 if __name__ == "__main__":
-    assert families() == ["bracket", "fastener", "hex_nut", "plate", "shaft_collar"]
+    assert families() == ["bearing_housing", "bracket", "fastener", "hex_nut",
+                          "plate", "shaft_collar"]
 
     for fam in families():
         t = get(fam)
@@ -274,6 +296,19 @@ if __name__ == "__main__":
     assert ct.resolve_fn(cspec).values["bore_mm"].value != \
         ct.resolve_fn(cspec2).values["bore_mm"].value
 
+    # --- family 4 (bearing_housing) resolves + edits, including the
+    # load-derived wall (its differentiated edit surface) ---------------------
+    gspec = sku_to_spec("BRG-608")
+    gt = get("bearing_housing")
+    gspec_heavy = set_path(gspec, "requirements.load_case", "heavy")
+    wall_moderate = gt.resolve_fn(gspec).values["wall_mm"].value
+    wall_heavy = gt.resolve_fn(gspec_heavy).values["wall_mm"].value
+    assert wall_heavy >= wall_moderate, \
+        "a heavier radial load must never THIN the wall"
+    gspec2 = set_path(gspec, "bearing.designation", "6203")
+    assert gt.resolve_fn(gspec).values["bearing_od_mm"].value != \
+        gt.resolve_fn(gspec2).values["bearing_od_mm"].value
+
     # --- a bad path is a loud KeyError, not a silent no-op --------------------
     try:
         get_path(spec, "interfaces.99.standard")
@@ -281,6 +316,6 @@ if __name__ == "__main__":
     except KeyError:
         pass
 
-    print("registry.py self-tests passed (5 families wired; every editable "
+    print("registry.py self-tests passed (6 families wired; every editable "
           "field resolves against a real catalog spec; get_path/set_path "
           "never mutate the input; unknown paths fail loudly).")

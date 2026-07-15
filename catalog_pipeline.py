@@ -18,16 +18,17 @@ which resolves/builds/diffs exactly like the Day-7 recompute -- no AI in this
 loop, same "the reason changes, geometry follows deterministically" guarantee
 `pipeline.run_spec` already carries.
 
-CONFORMANCE VALIDATION (design brief §4; real for 3 of 5 families as of the
-2026-07-14 checkpoint): `bracket` reuses `validate.validate()` unchanged
-(machine-gated, untouched). `plate`/`shaft_collar` get NEW, real conformance
-checks (`plate_family.check_plate_conformance`,
-`shaft_collar_family.check_collar_conformance`) reusing validate.py's generic
-geometry probes -- declared reuse, not a validate.py edit. `fastener`/
-`hex_nut` report `validation: {"verdict": "NOT_MODELLED", ...}` PERMANENTLY
-(2026-07-14: reclassified OUT-OF-CORE architecture proofs, no fab-shop order
-exists for them, so no further conformance investment) -- an explicit
-decision, not silently-skipped future work.
+CONFORMANCE VALIDATION (design brief §4; real for 4 of 6 families as of the
+2026-07-15 family-4 build): `bracket` reuses `validate.validate()` unchanged
+(machine-gated, untouched). `plate`/`shaft_collar`/`bearing_housing` get NEW,
+real conformance checks (`plate_family.check_plate_conformance`,
+`shaft_collar_family.check_collar_conformance`,
+`bearing_housing_family.check_bearing_housing_conformance`) reusing
+validate.py's generic geometry probes -- declared reuse, not a validate.py
+edit. `fastener`/`hex_nut` report `validation: {"verdict": "NOT_MODELLED",
+...}` PERMANENTLY (2026-07-14: reclassified OUT-OF-CORE architecture proofs,
+no fab-shop order exists for them, so no further conformance investment) --
+an explicit decision, not silently-skipped future work.
 
 OWNERSHIP: sole home of `run_family_spec`, `apply_delta`, `edit_and_recompute`
 (per CODEBASE_MAP.md).
@@ -102,6 +103,10 @@ def run_family_spec(family: str, spec: dict) -> dict:
     elif family == "shaft_collar":
         from shaft_collar_family import check_collar_conformance
         report = check_collar_conformance(part, spec)
+        validation, validation_passed = report.to_dict(), report.all_passed()
+    elif family == "bearing_housing":
+        from bearing_housing_family import check_bearing_housing_conformance
+        report = check_bearing_housing_conformance(part, spec)
         validation, validation_passed = report.to_dict(), report.all_passed()
     else:
         # fastener/hex_nut: PERMANENTLY NOT_MODELLED (2026-07-14 checkpoint --
@@ -196,6 +201,15 @@ if __name__ == "__main__":
     assert c_env["validation_passed"] is True
     assert os.path.exists(c_env["step_path"])
 
+    # --- bearing_housing family (2026-07-15, family 4): a real build + REAL
+    # conformance, including the load-derived wall ----------------------------
+    g_spec = sku_to_spec("BRG-6001")
+    g_env = run_family_spec("bearing_housing", g_spec)
+    assert g_env["status"] == "ok"
+    assert g_env["validation"]["verdict"] == "PASS"
+    assert g_env["validation_passed"] is True
+    assert os.path.exists(g_env["step_path"])
+
     # --- REFUSAL: an unknown reason refuses cleanly, no crash, no build -------
     bad_spec = {"thread": {"designation": "M9"}, "length_mm": 10.0}
     bad_env = run_family_spec("fastener", bad_spec)
@@ -246,12 +260,51 @@ if __name__ == "__main__":
     assert pr["before"]["validation"]["verdict"] == "PASS"
     assert pr["after"]["validation"]["verdict"] == "PASS"
 
-    print("catalog_pipeline.py self-tests passed (all 5 families build for "
-          "real, including the hex-prism and annulus geometry paths; real "
-          "conformance validation now PASSES for bracket/plate/shaft_collar "
-          "(3 of 3 product-surface families) after both a plain build AND an "
-          "edit-delta recompute; "
-          "refusals are clean; the edit-delta loop recomputes and diffs "
-          "correctly, with an honest NOT_MODELLED validation label -- "
-          "PERMANENTLY, not pending -- on the two out-of-core architecture-"
-          "proof families (fastener/hex_nut)).")
+    # --- a bearing_housing edit-delta on the CATALOG DEFAULT (CNC/aluminium):
+    # load_case moderate -> heavy. Aluminium is strong enough that the
+    # manufacturing floor governs BOTH cases here (an honest outcome, same
+    # shape as the bracket's own "light load -> floor governs" case) -- the
+    # REASON still changes (moderate vs heavy is a different justification
+    # for the same 1.0mm floor value), so "wall_mm" is correctly reported as
+    # changed even though the number doesn't move; that's the point of
+    # tracking reason_changed separately from value_changed. -----------------
+    gr = edit_and_recompute("bearing_housing", g_spec, {"requirements.load_case": "heavy"})
+    assert gr["before"]["status"] == "ok" and gr["after"]["status"] == "ok"
+    assert gr["before"]["validation"]["verdict"] == "PASS"
+    assert gr["after"]["validation"]["verdict"] == "PASS"
+    gchanged = {c["name"] for c in gr["diff"]["changed"]}
+    assert "wall_mm" in gchanged, "the load REASON changed even if the floor-governed value didn't"
+    wall_c = next(c for c in gr["diff"]["changed"] if c["name"] == "wall_mm")
+    assert wall_c["new_value"] >= wall_c["old_value"], \
+        "a heavier load must never THIN the wall on recompute"
+
+    # --- the SAME edit on a weak material (FDM/PLA) at a higher safety
+    # factor genuinely THICKENS the wall and changes the built volume -- the
+    # scenario bearing_housing_family.py's own self-test proves the stress
+    # model actually binds under (see that module's SF-3.0 comment) ----------
+    weak_spec = {"bearing": {"designation": "608", "hardness": "fixed"},
+                "mount": {"fastener": "M4", "hardness": "required"},
+                "process": {"method": "FDM", "material": "PLA"},
+                "requirements": {"load_case": "light", "safety_factor": 3.0}}
+    gr2 = edit_and_recompute("bearing_housing", weak_spec, {"requirements.load_case": "heavy"})
+    assert gr2["before"]["status"] == "ok" and gr2["after"]["status"] == "ok"
+    assert gr2["before"]["validation"]["verdict"] == "PASS"
+    assert gr2["after"]["validation"]["verdict"] == "PASS"
+    wall_c2 = next(c for c in gr2["diff"]["changed"] if c["name"] == "wall_mm")
+    assert wall_c2["new_value"] > wall_c2["old_value"], \
+        "on a weak material, a heavy load must genuinely THICKEN the wall"
+    assert gr2["after"]["driven_by"] and any(
+        d["name"] == "wall_mm" and d["driven_by"]["role"] == "optimized"
+        for d in gr2["after"]["driven_by"]), "the heavy case must be genuinely OPTIMIZED, not floored"
+    assert gr2["before"]["volume_mm3"] != gr2["after"]["volume_mm3"]
+
+    print("catalog_pipeline.py self-tests passed (all 6 families build for "
+          "real, including the hex-prism, annulus, and flange-housing "
+          "geometry paths; real conformance validation now PASSES for "
+          "bracket/plate/shaft_collar/bearing_housing (4 of 4 product-surface "
+          "families) after both a plain build AND an edit-delta recompute "
+          "-- including bearing_housing's load-derived wall genuinely "
+          "thickening on recompute; refusals are clean; the edit-delta loop "
+          "recomputes and diffs correctly, with an honest NOT_MODELLED "
+          "validation label -- PERMANENTLY, not pending -- on the two "
+          "out-of-core architecture-proof families (fastener/hex_nut)).")

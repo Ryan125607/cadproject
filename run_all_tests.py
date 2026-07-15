@@ -19,13 +19,13 @@ included BECAUSE it is the non-drift gate; if a rules edit moves a locked
 design, this whole runner goes red.
 
 CATALOG group excludes fastener_family.py / plate_family.py /
-hex_nut_family.py / shaft_collar_family.py / catalog_pipeline.py /
-edit_intent.py / catalog_cli.py / catalog_app.py on the SAME PURITY RULE this
-file already applies to day3_bracket.py / validate.py / pipeline.py /
-ai_spec.py / app.py: their self-tests genuinely build real geometry (or, for
-edit_intent.py, call a live networked API) and so need the real kernel/key --
-that gate closes on the user machine directly (`py -3.12 <file>.py`), not in
-this container-safe runner.
+hex_nut_family.py / shaft_collar_family.py / bearing_housing_family.py /
+catalog_pipeline.py / edit_intent.py / catalog_cli.py / catalog_app.py on the
+SAME PURITY RULE this file already applies to day3_bracket.py / validate.py /
+pipeline.py / ai_spec.py / app.py: their self-tests genuinely build real
+geometry (or, for edit_intent.py, call a live networked API) and so need the
+real kernel/key -- that gate closes on the user machine directly
+(`py -3.12 <file>.py`), not in this container-safe runner.
 """
 
 from __future__ import annotations

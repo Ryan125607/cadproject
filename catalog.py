@@ -8,18 +8,20 @@ boundary so the rest of the engine never sees catalog-format mess. Per the
 design brief's §5 sourcing decision: every dimension here traces to a PUBLIC
 STANDARD already encoded as data in this project (rules.NEMA,
 fastener_family.DIN912, plate_family.VESA, hex_nut_family.DIN934,
-shaft_collar_family.COLLAR) -- this module invents NO new numbers of its own.
-It reads those tables (declared reuse, not a duplicate dimension source) and
-adds only the catalog-level bookkeeping: a SKU code, a human description, and
-the assembled BASE SPEC each family's resolve_fn expects.
+shaft_collar_family.COLLAR, bearing_housing_family.BEARING) -- this module
+invents NO new numbers of its own. It reads those tables (declared reuse, not
+a duplicate dimension source) and adds only the catalog-level bookkeeping: a
+SKU code, a human description, and the assembled BASE SPEC each family's
+resolve_fn expects.
 
-FAMILY STATUS (2026-07-14 strategic checkpoint): the confirmed buyer is a
-custom-manufacturing service, not a catalog distributor. `fastener` and
-`hex_nut` are OUT-OF-CORE architecture proofs -- no fab-shop order exists for
-a custom-machined standard screw/nut -- kept live and searchable (cheap to
-retain) but NOT counted as product-surface coverage. `bracket`/`plate`/
-`shaft_collar` are the real coverage (12 of 24 SKUs). See each family
-module's own docstring and CODEBASE_MAP.md Layer 5 for the full reasoning.
+FAMILY STATUS (2026-07-14 strategic checkpoint, family 4 added 2026-07-15):
+the confirmed buyer is a custom-manufacturing service, not a catalog
+distributor. `fastener` and `hex_nut` are OUT-OF-CORE architecture proofs --
+no fab-shop order exists for a custom-machined standard screw/nut -- kept
+live and searchable (cheap to retain) but NOT counted as product-surface
+coverage. `bracket`/`plate`/`shaft_collar`/`bearing_housing` are the real
+coverage (20 of 32 SKUs). See each family module's own docstring and
+CODEBASE_MAP.md Layer 5 for the full reasoning.
 
 OWNERSHIP: sole home of the SKU catalog, `list_skus`, `sku_info`,
 `sku_to_spec`, `search_parts` (per CODEBASE_MAP.md).
@@ -34,6 +36,7 @@ from fastener_family import DIN912
 from plate_family import VESA
 from hex_nut_family import DIN934
 from shaft_collar_family import COLLAR
+from bearing_housing_family import BEARING
 
 # ===========================================================================
 # 1. THE CATALOG  --  one entry per SKU: a description + a BASE spec.
@@ -117,6 +120,23 @@ CATALOG = {
         }
         for designation in COLLAR
     },
+    "bearing_housing": {
+        f"BRG-{designation}": {
+            "description": f"{designation} bearing 2-bolt flange housing (CNC/aluminium)",
+            "spec": {
+                "part": "bearing_housing",
+                "bearing": {"designation": designation, "hardness": "fixed"},
+                "mount": {"fastener": "M6", "hardness": "required"},
+                "process": {"method": "CNC", "material": "aluminium"},
+                # "moderate" is the "as commonly sold" default load case --
+                # the wall genuinely OPTIMIZES or falls back to the floor
+                # depending on this value (bearing_housing_family.py); a real
+                # editable field afterward (registry.py), not a fixed choice.
+                "requirements": {"load_case": "moderate", "safety_factor": 2.0},
+            },
+        }
+        for designation in BEARING
+    },
 }
 
 FAMILIES = tuple(CATALOG)
@@ -173,6 +193,7 @@ def search_parts(query: str, limit: int = 5) -> list:
         "plate": ["plate", "panel", "monitor", "vesa", "mount"],
         "hex_nut": ["nut", "hex", "fastener"],
         "shaft_collar": ["collar", "shaft", "clamp", "bore", "locking"],
+        "bearing_housing": ["bearing", "housing", "flange", "pillow", "block", "mount"],
     }
     scored = []
     for family, skus in CATALOG.items():
@@ -207,14 +228,16 @@ if __name__ == "__main__":
     import json
 
     # --- every family present, every SKU count matches its source table -----
-    assert set(FAMILIES) == {"bracket", "fastener", "plate", "hex_nut", "shaft_collar"}
+    assert set(FAMILIES) == {"bracket", "fastener", "plate", "hex_nut",
+                             "shaft_collar", "bearing_housing"}
     assert len(CATALOG["bracket"]) == len(NEMA) == 3
     assert len(CATALOG["fastener"]) == 7
     assert len(CATALOG["plate"]) == len(VESA) == 4
     assert len(CATALOG["hex_nut"]) == len(DIN934) == 5
     assert len(CATALOG["shaft_collar"]) == len(COLLAR) == 5
+    assert len(CATALOG["bearing_housing"]) == len(BEARING) == 8
     total = len(list_skus())
-    assert total == 3 + 7 + 4 + 5 + 5 == 24
+    assert total == 3 + 7 + 4 + 5 + 5 + 8 == 32
     print(f"catalog holds {total} SKUs across {len(FAMILIES)} families.")
 
     # --- list_skus filters correctly, deterministically ----------------------
@@ -231,6 +254,7 @@ if __name__ == "__main__":
     from plate_family import resolve_plate
     from hex_nut_family import resolve_nut
     from shaft_collar_family import resolve_collar
+    from bearing_housing_family import resolve_bearing_housing
 
     b_spec = sku_to_spec("BRKT-NEMA17")
     assert resolve_bracket(b_spec).ok()
@@ -243,6 +267,8 @@ if __name__ == "__main__":
     assert resolve_nut(n_spec).ok()
     c_spec = sku_to_spec("COLLAR-BORE8")
     assert resolve_collar(c_spec).ok()
+    g_spec = sku_to_spec("BRG-6001")
+    assert resolve_bearing_housing(g_spec).ok()
 
     # --- sku_to_spec returns a FRESH copy every time -- editing it can't leak
     s1 = sku_to_spec("SHCS-M4x16")
@@ -279,10 +305,13 @@ if __name__ == "__main__":
     r7 = search_parts("shaft collar for a 10mm shaft")
     assert r7 and r7[0]["family"] == "shaft_collar" and "BORE10" in r7[0]["sku"]
 
+    r8 = search_parts("flange bearing housing for a 6001 bearing")
+    assert r8 and r8[0]["family"] == "bearing_housing" and "6001" in r8[0]["sku"]
+
     # --- deterministic: same query -> same ranked result every time ----------
     assert search_parts("bolt") == search_parts("bolt")
 
-    print("catalog.py self-tests passed (24 SKUs across 5 families; sku_to_spec "
+    print("catalog.py self-tests passed (32 SKUs across 6 families; sku_to_spec "
           "resolves cleanly in every family; search_parts ranks by real keyword "
           "relevance, never guesses on an empty or no-match query).")
     print(json.dumps(search_parts("motor mount"), indent=2))

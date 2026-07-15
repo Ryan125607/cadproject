@@ -14,6 +14,23 @@ this map says so.
 
 ---
 
+## ⚠ ENVIRONMENT TRAP (found 2026-07-15) — READ BEFORE RUNNING ANY TEST
+
+**Always run tests as `py -3.12 <file>.py`, never bare `python <file>.py`.**
+This machine's default `python` resolves to **3.14**, which has **no prebuilt
+`build123d` wheel** — any target that touches the kernel (`registry.py`, every
+`*_family.py`, `day3_bracket.py`, etc.) fails with `ModuleNotFoundError: No
+module named 'build123d'` under plain `python`. That failure is an
+**interpreter-selection mistake, not a code regression** — do not "fix" it by
+editing code. `requirements.txt` states the Python 3.12 pin at the top; this
+note exists because that pin is easy to miss and the false-RED it causes looks
+exactly like a real break. Confirmed 2026-07-15: `python run_all_tests.py`
+gives a false RED on `registry`; `py -3.12 run_all_tests.py` is genuinely ALL
+GREEN. If `py -3.12` isn't found, run `py -0` to list installed interpreters
+before assuming the kernel isn't installed at all.
+
+---
+
 ## Layer 1 — Trusted core (MACHINE-GATED; do NOT blind-edit)
 Changing these needs a real kernel build + the full validator on the user machine.
 

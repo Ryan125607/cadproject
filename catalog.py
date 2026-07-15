@@ -106,6 +106,13 @@ CATALOG = {
             "spec": {
                 "part": "shaft_collar",
                 "bore": {"designation": designation, "hardness": "fixed"},
+                # the set-screw hole is REQUIRED geometry (2026-07-14 2nd
+                # checkpoint) -- the "as commonly sold" configuration uses
+                # this bore class's own recommended set-screw size (COLLAR's
+                # own table) at the default angle; both are real editable
+                # fields afterward (registry.py), not fixed choices.
+                "set_screw": {"designation": COLLAR[designation]["set_screw"],
+                             "angle_deg": 0.0, "hardness": "required"},
             },
         }
         for designation in COLLAR

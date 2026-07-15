@@ -52,6 +52,18 @@ Under Product A the post-build check changes meaning. It is no longer "is this m
 - **Proprietary distributor catalogs (McMaster in particular) are ToS-hostile to scraping and litigious.** Do not scrape as an ingestion strategy. If a specific distributor's data is wanted, it comes via partnership/API, and that's a business-development conversation, not an engineering one. Misumi and some others expose more open parametric data — evaluate per-source.
 - Net: the adapter's FIRST source is public standards, authored as templates; distributor SKUs are a later, permissioned expansion.
 
+### 5a. AMENDMENT (2026-07-15 strategic checkpoint) — the family-SELECTION heuristic above is superseded; the LEGAL/sourcing rule is not
+
+**What still holds, unchanged:** every dimension must come from a public standard or a representative/vendor-catalog source, never scraped from a proprietary distributor. That is a legal/sourcing rule and this amendment does not touch it.
+
+**What's superseded:** §5's first bullet used "standards-defined" as BOTH the legal-sourcing test AND, implicitly, the family-PRIORITY test ("start with" reads as "build these first because they're valuable"). Five families and a real buyer confirmation later, that conflation turned out to be wrong. For the confirmed buyer — a custom-manufacturing SERVICE (Xometry/Protolabs/SendCutSend/Fictiv-class), not a catalog distributor (locked 2026-06-11a) — "standards-defined" and "economically live" are NEARLY DISJOINT:
+
+- standards-defined + economically INERT: fasteners, nuts (a stock M6 screw is ~$0.15/same-day; nobody custom-machines one). Correctly built first as architecture proofs — they generalized the registry cleanly — but reclassified OUT-OF-CORE once the buyer was confirmed (see `CODEBASE_MAP.md`).
+- NO governing standard + economically LIVE: shaft collar, standoff/spacer. Real fab-shop orders, no public dimensional standard to anchor them.
+- BOTH: bracket (NEMA), mounting plate (VESA). These came out strongest without anyone planning it.
+
+**The corrected rule:** the sweet spot is not "standard PARTS." It is **parts that MATE TO a standard INTERFACE** — the standard supplies the CONSTRAINT (a bolt pattern, a bore fit, a mounting profile); the BODY is the custom thing the fab shop actually makes and bills for. That's exactly where "this hole is here BECAUSE NEMA 17" has teeth, and exactly where a customer can't self-serve from a vendor's own dropdown configurator. Family selection going forward should screen for this shape, not for "is there an ISO/DIN number I can cite" alone — see `CODEBASE_MAP.md` Layer 5 for the current family-by-family disposition under this rule.
+
 ## 6. Build sequence for Claude Code (phased, first milestone is small)
 
 1. **Promote `PartTopology` to a core module** (e.g. `part_model.py`) out of the out-of-core `print_orientation.py`, keeping the guard/map lockstep. This is the shared abstraction the registry needs; do it first, cleanly, with the single-ownership rule intact.

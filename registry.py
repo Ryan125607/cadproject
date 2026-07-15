@@ -145,6 +145,15 @@ _STATIC_TEMPLATES = {
         editable_fields=(
             EditableField("bore.designation", "Bore size", "choice",
                          tuple(sorted(shaft_collar_family.COLLAR))),
+            # the set screw is the collar's PRIMARY EDIT SURFACE (2026-07-14
+            # 2nd checkpoint) -- real geometry, not a dropdown-equivalent
+            # afterthought. "Set screw size" edits are refused, not built, if
+            # they'd violate wall/edge clearance (shaft_collar_family's own
+            # resolve-time check) -- this field's `choices` is the known tap
+            # sizes, not a guarantee every choice fits every bore class.
+            EditableField("set_screw.designation", "Set screw size", "choice",
+                         tuple(sorted(shaft_collar_family.TAP_DRILL_MM))),
+            EditableField("set_screw.angle_deg", "Set screw position", "number", unit="deg"),
         ),
     ),
 }

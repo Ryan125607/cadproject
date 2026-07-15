@@ -1,0 +1,121 @@
+# CODEBASE_MAP.md — READ THIS FIRST
+
+**Purpose.** Two pieces of code that do the same thing have crept into this
+project twice (the `overturning_moment.py` / `bolt_mechanics.py` twins; three
+`cantilever_stress_mpa` copies). A fresh session starts blind, and re-writing a
+function is cheaper than finding it — so it gets re-written. This map is the cure:
+**before adding any function or module, find it here.** If a concept already has
+an owner, import it — do not reimplement it. `test_no_duplication.py` enforces the
+canonical rows mechanically (and is in the CI gate), so a violation goes red.
+
+**Single-ownership rule.** Every concept has exactly ONE home module. Bounded,
+*declared* duplication (an independent verification copy) is allowed only where
+this map says so.
+
+---
+
+## Layer 1 — Trusted core (MACHINE-GATED; do NOT blind-edit)
+Changing these needs a real kernel build + the full validator on the user machine.
+
+| Module | Owns (canonical) | Notes |
+|---|---|---|
+| `provenance.py` | `DrivenValue`, `DrivenBy`, `derived` / `optimized` / `fixed` | The §3.6 keystone: every number carries its reason. |
+| `rules.py` | `resolve` (spec→reasons); **all** engineering rules/constants; the stress model (`cantilever_stress_mpa`, `min_thickness_for_stress_mm`, `allowable_stress_mpa`, `cantilever_geometry`) | THE owner of engineering judgment + numbers. `# VERIFY` values live here. |
+| `claims.py` | `conflict_report`, `buildability`, `find_conflicts` (§3.4 pre-build geometric-conflict detection) | Arithmetic conflict detection before the kernel. |
+| `validate.py` | `validate` (independent, measured-from-solid post-build checks) | Re-derives from reasons; does not trust the builder. |
+| `pipeline.py` | `run_spec`, `run`, `_driven_by` (the flat §3.6 shaper), `_build` seam, `diff_traces`; **the envelope shape** | Orchestration. The envelope keys are a contract `contract.py` reads. |
+| `day3_bracket.py` | the build123d bracket solid construction | The only module that authors geometry. |
+| `ai_spec.py` | `emit_spec` (NL→spec via Gemini), the `Spec` model | The OPTIONAL AI front-end + input spec schema. Off the integration path. |
+| `app.py` | the Gradio human-demo UI | Demo only; not the product surface. |
+
+## Layer 2 — Reference / analysis (PURE)
+| Module | Owns | Notes |
+|---|---|---|
+| `calibrate_stress.py` | the narrow **stress-model regression guard** | **Declared verification copy** of `cantilever_stress_mpa` / `min_thickness_for_stress_mm` / `allowable_stress_mpa`: it INDEPENDENTLY re-derives them to GUARD `rules.py`. This duplication is intentional and allowed HERE ONLY. |
+| `bolt_mechanics.py` | **wall-bolt / overturning mechanics** (CANONICAL) | The single home for bolt-spacing-from-overturning analysis. |
+| `overturning_moment.py` | — **SUPERSEDED** by `bolt_mechanics.py` | Kept as reference only. **Must be imported by nobody** (guard-enforced). Do not extend; do not import. |
+| `topology_mechanics.py` | topology / L-gusset section + trade analysis | Owner of topology-selection physics. |
+| `part_model.py` | **`Orientation`, `PartTopology`** (2026-07-14: promoted out of `print_orientation.py` per `DESIGN_BRIEF_catalog_ingestion.md` step 1) — the generic, family-agnostic "a part family as declarative data" shapes; `resolve_orientation` (generic form, takes a caller-supplied name table) | Kernel-free, stdlib only. The catalog registry's shared data model. |
+| `print_orientation.py` | **the build-orientation model**: its own `ORIENTATIONS` (bracket-frame instances) + `BRACKET_TOPOLOGY`, `orientation_facts` (orientation → per-hole print axis + overhang/bridge geometry FACTS) | Emits facts only — NO capability numbers, NO pass/fail (judgment stays in `process_capability.py`). Imports `Orientation`/`PartTopology` from `part_model.py` rather than defining its own (2026-07-14). `resolve_orientation` here is a **declared thin wrapper** over `part_model.resolve_orientation`, bound to this module's own `ORIENTATIONS` table — same verification-copy shape as the stress functions, not a reimplementation. **Declared mirror**: re-states the bracket topology (hole axes, the two slabs) and the one-line `wall_h = bolt_spacing + 2·margin` composition from the kernel-gated builder — the claims.py precedent (re-derived, never imported); `shelf_d`/`plate_w` are imported from `rules.cantilever_geometry`, not recomputed. Don't add another statement of either. |
+
+> Known accepted minor twin: a small `shelf` geometry helper exists in both
+> `bolt_mechanics.py` and `calibrate_stress.py`. Accepted (local setup helpers);
+> listed in the guard's GENERIC set so it doesn't re-flag. Don't add a third.
+
+## Layer 3 — Productization (MACHINE-VALIDATED, 2026-06-09c)
+| Module | Owns (canonical) | Notes |
+|---|---|---|
+| `contract.py` | `PartManifest`, `build_manifest`, `design_fingerprint`, `OUTCOME_CODES`, `ProcessCapabilityReport` | The versioned output contract + determinism fingerprint + taxonomy. |
+| `service.py` | `submit` (the AI-free integration surface) | THE single surface. CLI/API are transports of it. Opt-in `assess_dfm` runs the DFM gate. |
+| `goldens.py` | whole-**design** non-drift regression (`fingerprint_of`, `check`) | Guards the compiled design identity. |
+| `store.py` | fingerprint-keyed persistence + idempotent re-quote (`submit_cached`) | Audit trail + cache. |
+| `pilot_log.py` | pilot funnel instrumentation: append-only event ledger (submission/order/fit-claim), **`funnel_metrics`**, text dashboard | A SEPARATE stream from `store.py` BY DESIGN — the content-addressed cache must stay byte-stable, so time-varying session/timestamp data lives here, joined by fingerprint. Composes `store.submit_cached` (never re-implements persistence). Logging never breaks a submission; the reader is total over dirty ledgers. Dashboard thresholds are the strategy doc's §7 targets (business judgment, not `# VERIFY`). |
+| `measurement_worksheet.py` | Phase-0 evidence tool: caliper readings → stats (mean/std/SEM) + **`derive_capability`** (PROPOSED gate numbers with basis) + data-entry CSV | EVIDENCE PRODUCER, the path that turns `# VERIFY` into MACHINE-VALIDATED. Imports NOTHING from the gate and writes NO capability value — proposing is here, writing+re-freezing `FDM_PLA_CAPABILITY` is the next deliberate logged step. Records censored bores honestly; grounds the VERTICAL hole limit only (the rig prints vertically) and says so. SEM convergence answers "how many replicates". |
+| `api.py` | the HTTP transport of `submit` | stdlib only. `POST /submit?dfm=1` opt-in runs the DFM gate (the HTTP form of `cli --dfm`). |
+| `cli.py` | the local CLI transport of `submit` | Phase-A close tool; `--dfm` flag runs the gate. |
+| `process_capability.py` | **`assess`** — the DFM / process-capability gate; **`recommend_orientation`** — the orientation chooser (ranks the canonical orientations by what fires; printability-only, layer-strength honestly unmodelled) | Owner of ALL manufacturability checks (min wall, holes, features, overhang/bridge). Consumes `print_orientation` facts when an orientation is supplied (judgment + `# VERIFY` numbers stay HERE; facts there). `FDM_PLA_CAPABILITY` numbers are `# VERIFY`. |
+
+## Layer 4 — Tests / tooling
+| Module | Role |
+|---|---|
+| `test_day7/8/9.py` | the day-gate pure-logic suites |
+| `test_robustness.py` | proves `submit` is total over hostile input |
+| `test_no_duplication.py` | **this map, enforced** — canonical ownership + superseded quarantine |
+| `goldens.py` | (also the non-drift gate, above) |
+| `run_all_tests.py` | one-command CI gate over the trusted core, day gates, productization layer, AND the catalog-ingestion layer below (CATALOG group) |
+| `gen_calibration.py` | **OUT-OF-CORE (2026-06-11a); NOT IN REPO.** Was to generate FDM calibration test-print STLs for the DFM/measurement line the 2026-06-11a pivot demoted. Never built before that pivot landed, so there is nothing to recover — do NOT reconstruct it. Reconciled 2026-07-14: this row previously read "referenced but not yet created," which was an inaccurate framing (implied it was pending work, not a closed decision). |
+
+## Layer 5 — Catalog ingestion (2026-07-14 build; `DESIGN_BRIEF_catalog_ingestion.md`;
+## reclassified 2026-07-14 strategic checkpoint)
+The "vibe part editor" pointed at catalog parts: pick a base SKU (sourced from
+PUBLIC STANDARDS per the design brief's §5 sourcing decision — never scraped
+from a proprietary distributor), edit it in English or via a dropdown, watch
+it recompute with reasons. Reuses Layer 1/2/3 wherever possible; adds exactly
+the two new components the design brief names (Family Template Registry,
+Catalog Dimension Adapter) plus the edit-intent and demo-entry glue they need.
+
+**BUYER = a custom-manufacturing service (Xometry/Protolabs/SendCutSend/
+Fictiv-class), NOT a catalog distributor** (locked 2026-06-11a, re-confirmed
+2026-07-14). This determines which families count as PRODUCT-SURFACE
+coverage below vs. OUT-OF-CORE architecture proofs — a real fab-shop order
+must exist for the part, not just a clean geometry test.
+
+| Module | Owns (canonical) | Notes |
+|---|---|---|
+| `fastener_family.py` | **OUT-OF-CORE (architecture proof, 2026-07-14)**: `DIN912` table, `resolve_fastener`, `build_fastener`, `FastenerRefused` | Socket head cap screw (ISO 4762, historically DIN 912 — withdrawn, see module docstring). No fab-shop order exists for a custom-machined standard screw (~$0.15 stock vs. ~$40+/weeks machined) — kept, not extended, not counted as product-surface coverage; it already did its job (proved the registry on the cleanest possible standards geometry). `DIN912`/`STOCK_LENGTHS_MM` values are `# VERIFY`; SOURCE = ISO 4762 (edition unconfirmed). Thread helix and hex-socket recess NOT modelled — **a permanent decision** (a fab shop taps to a callout; modelling adds file weight, zero manufacturing information), not a staged gap. Kernel touched only lazily inside `build_fastener`. |
+| `plate_family.py` | **PRODUCT SURFACE (real coverage)**: `VESA` table, `resolve_plate`, `build_plate`, `PlateRefused` | VESA-pattern mounting plate — a genuine custom-fab order. SOURCE = VESA FDMI Standard v1 Rev.1 (2006); `VESA`/`EDGE_MARGIN_MM` remain `# VERIFY`. Reuses `rules.PROCESS_MATERIAL` (read-only import) for the manufacturing-floor thickness — a declared, narrow reuse, not a duplicate table. **Conformance validation is the current next-work target** (2nd of bracket→plate→shaft_collar, design brief §4). Kernel touched only lazily inside `build_plate`. |
+| `hex_nut_family.py` | **OUT-OF-CORE (architecture proof, 2026-07-14)**: `DIN934` table, `resolve_nut`, `build_nut`, `NutRefused` | Hex nut (ISO 4032, historically DIN 934). Same buyer-economics disposition as `fastener_family.py` — no fab-shop order for a custom hex nut. Already did its job: proved the registry generalizes to a SECOND new geometry class (hex prism via `BuildSketch`+`RegularPolygon`+`extrude`, empirically validated against the analytic hexagon-minus-bore volume). `DIN934` is `# VERIFY`; SOURCE = ISO 4032 (edition unconfirmed; DIN 934's withdrawal status not independently re-checked, presumed same pattern as DIN 912). Thread + corner chamfers NOT modelled — **a permanent decision**, same reasoning as `fastener_family.py`. Kernel touched only lazily inside `build_nut`. |
+| `shaft_collar_family.py` | **PRODUCT SURFACE (real coverage)**: `COLLAR` table, `resolve_collar`, `build_collar`, `CollarRefused` | Shaft collar (bore/OD/width annulus) — a genuine custom-fab order (nonstandard bore/keyway/material). `COLLAR` is `# VERIFY` AND **explicitly weaker than every other table in this layer, flagged so it doesn't set the pattern**: no governing ISO/DIN standard exists for shaft collars — vendor-catalog items only, representative-of-category proportions, not a named-standard transcription. The set-screw clamping mechanism is NOT modelled as geometry (only the collar body) — this is a real unbuilt FEATURE for a product-surface family (not reframed as a permanent decision the way fastener/nut threads were). **Conformance validation is next-work, 3rd of bracket→plate→shaft_collar.** Kernel touched only lazily inside `build_collar`. |
+| `catalog.py` | **THE Catalog Dimension Adapter** (design brief component B): `CATALOG`, `list_skus`, `sku_info`, `sku_to_spec`, `search_parts` | Reads `rules.NEMA` / `fastener_family.DIN912` / `plate_family.VESA` / `hex_nut_family.DIN934` / `shaft_collar_family.COLLAR` (declared reuse — invents no dimension of its own); adds only SKU codes + descriptions + assembled base specs. 24 SKUs across 5 families as of 2026-07-14 (bracket now includes NEMA34), but **real product-surface coverage is 3 families (bracket 3 + plate 4 + shaft_collar 5 = 12 SKUs)** — the fastener/hex_nut SKUs remain live/searchable (kept, not removed) but are architecture proofs, not counted as coverage. `search_parts` is deterministic keyword scoring ("code classifies"), not an LLM call. Kernel-free. |
+| `registry.py` | **THE Family Template Registry** (design brief component A): `FamilyTemplate`, `EditableField`, `get`, `families`, `get_path`, `set_path` | Wires each family's `resolve_fn`/`build_fn` + a declared, dotted-path `editable_fields` vocabulary shared by both edit surfaces (typed English via `edit_intent.py`; a future dropdown UI). The bracket entry points at the EXISTING `rules.resolve` / `day3_bracket.build_bracket`, unchanged. `day3_bracket` (and therefore build123d) is imported LAZILY inside `_bracket_template()` — importing `registry.py` itself stays kernel-free; only touching the bracket family pulls the kernel in. |
+| `catalog_pipeline.py` | `run_family_spec`, `apply_delta`, `edit_and_recompute` | The family-aware analogue of `pipeline.run_spec` — a NEW, separate orchestrator (does not edit the machine-gated `pipeline.py`), reusing its PURE shapers (`_driven_by`, `diff_traces`, `_refused`, `_errored`) so the envelope/diff shape stays byte-identical. Conformance validation (design brief §4) is real for `bracket` (reuses `validate.validate` unchanged) **and now `plate`/`shaft_collar` (2026-07-14)**; `fastener`/`hex_nut` report an honest `NOT_MODELLED` verdict PERMANENTLY (out-of-core, no further investment) rather than a fabricated pass. |
+| `edit_intent.py` | `emit_delta` | Plain English → a validated spec delta. Mirrors `ai_spec.py` exactly: Gemini transcribes which declared `EditableField` label changed and to what (never a path, never a computed value); code deterministically matches the label and validates/coerces the value against that field's real vocabulary (a declared alias table, e.g. "aluminum"→"aluminium", handles common spelling variants — not a fuzzy fallback). Same provider-swappable-detail status as `ai_spec.py`. **Not in `run_all_tests.py`** (live networked API — same reason `ai_spec.py` is excluded). |
+| `catalog_cli.py` | the interactive vibe-edit demo (terminal) | Describe a need → ranked candidates (`catalog.search_parts`) → pick a base SKU → real build (`catalog_pipeline.run_family_spec`) → type an edit → `edit_intent.emit_delta` → `catalog_pipeline.edit_and_recompute` → provenance diff. Human demo entry point, same role `app.py` plays for the original single-bracket demo. **Not in `run_all_tests.py`** (interactive + networked, same reason `app.py` is excluded). |
+| `catalog_app.py` | the interactive vibe-edit demo (Gradio, visual) | Same loop as `catalog_cli.py`, with a live `gr.Model3D` viewer (GLB) and a running "active notes" sidebar that jots down each edit's diff as it's applied (2026-07-14, on request). Deliberately does NOT import `app.py` (that module builds its own Blocks graph as an import-time side effect); its markdown formatters are fresh, small, and format-only — no engineering logic duplicated. **Not in `run_all_tests.py`** (interactive + networked, same reason `app.py` is excluded). |
+
+**Known gaps, stated honestly (not silently deferred):** (1) the
+dropdown-based alternate edit UI (design brief's second "vibe edit" surface)
+is not built — `registry.EditableField` is the shared vocabulary ready for
+it, but no UI consumes it yet; (2) all catalog dimension tables in this layer
+are `# VERIFY`, sourced from public reference tables (with SOURCE + EDITION
+now recorded per-table, 2026-07-14), not the primary standard documents —
+whether to purchase the primary ISO/DIN/NEMA/VESA documents is a BUSINESS
+decision, not made unilaterally; (3) only ONE representative length per
+common thread size is stocked per fastener SKU rather than every combination
+(moot for product-surface purposes — fastener is out-of-core); (4) the
+shaft-collar set-screw clamping mechanism is unmodelled geometry on a
+real product-surface family — the one open gap on the active coverage set.
+**Threads (fastener/hex_nut) are explicitly NOT a gap** — see their rows
+above; that is a permanent, buyer-driven decision, not deferred work.
+
+---
+
+## Before you add code (the rule that prevents the next duplicate)
+1. **Find the concept above.** If it has an owner → `import` it. Never reimplement.
+2. **New concept?** Add a row here naming its owner, in the same commit/session.
+3. **Need an independent copy for verification?** Declare it (owner + the allowed
+   copy) in BOTH this map and `OWNERSHIP` in `test_no_duplication.py`. Undeclared
+   copies fail the gate.
+4. **Superseding a module?** Move it to "SUPERSEDED", remove all imports of it,
+   and add it to `SUPERSEDED` in the guard.
+5. Run `python3 run_all_tests.py` — the guard is in it.

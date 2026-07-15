@@ -1,0 +1,13 @@
+# Reason-Driven CAD -- working environment (locked Day 1, 2026-06-01)
+#
+# REQUIRES Python 3.12.  NOT 3.14 -- the newest Python has no prebuilt wheels
+# for this stack yet, so pip tries to compile numpy from source and fails for
+# lack of a C compiler. Stay one version back on purpose. Install/run with:
+#     py install 3.12
+#     py -3.12 -m pip install -r requirements.txt
+#     py -3.12 day1_box.py
+#
+# build123d pulls in the whole CAD stack (cadquery-ocp/OpenCascade, vtk, numpy,
+# scipy, etc.) automatically -- pinning build123d pins the thing that matters.
+
+build123d==0.10.0

@@ -1,0 +1,278 @@
+# PROJECT BIBLE — Reason-Driven CAD (working title)
+
+> **PURPOSE OF THIS DOCUMENT.** This is the single source of truth for the project. It is written to be pasted into a *fresh* chat at the start of any session. A new assistant instance has **no memory of prior sessions** — this file IS the memory. Read it fully before proposing anything. Update the STATUS LOG at the bottom at the end of every working session.
+
+---
+
+## 0. HOW TO USE THIS FILE (read first)
+
+- This project is built in **active, in-the-loop sessions**. The assistant does **not** run in the background, does not accumulate work between messages, and does not "absorb credits over time." Progress happens only during live exchanges where the user runs code and pastes results back. If a session opens with an expectation of background progress, gently correct it — see §6.
+- At the **start** of a session: the user pastes this whole file. The assistant gets oriented from it, not from memory.
+- At the **end** of a session: the assistant updates §8 STATUS LOG and §9 DECISION LOG, and hands back the revised file for the user to save. The file is the baton.
+- Work in **small win-conditions per session** (see §5). Stop when the day's win condition is met.
+
+---
+
+## 1. THE ONE-SENTENCE THESIS
+
+**Store reasons, derive numbers.** Every dimension in the model exists because of a stated engineering reason; numbers are *computed consequences* of those reasons, never hand-entered values.
+
+This is a **constraint-solving / reason-compiling** approach, deliberately opposed to the **generation** approach taken by current text-to-CAD tools (Zoo/Text-to-CAD, Adam, Spline AI, Autodesk/nTop generative design). Those tools produce a *shape* and discard the *why*. This project produces a *why-graph* and compiles geometry from it.
+
+### THE PRIME INVARIANT (do not violate)
+> No geometric value is ever stored as a literal input. `bolt_circle = 31mm` is **forbidden** as an input. The system stores `interface: NEMA17` (a reason) and a deterministic lookup *guarantees* 31.0mm downstream. The number is always a consequence.
+
+If a proposed feature requires storing a raw dimension as a primary input, it is drifting toward generation — stop and re-derive it from a reason.
+
+---
+
+## 2. WHY THIS IS THE MOAT (anti-drift notes for future sessions)
+
+Future sessions will feel a repeated pull back toward **example-learning / retrieval of geometry** ("train on a corpus of brackets, copy the common shape"). **Resist it.** That is the generation camp in disguise. It is lossy, it produces plausible-but-wrong features, and it cannot explain *why* — only *what was common*. "Most brackets look like this" is not engineering.
+
+Retrieval/LLM corpora have **exactly one permitted lane**: expanding the *reasoning layer* (proposing new constraint *rules* for a human to verify and add to the lookup tables, e.g. when a user references a standard not yet encoded). Retrieval may feed the library of **whys**. It may **never** feed the library of **shapes**.
+
+The uniqueness of this project is **not** a clever ML trick. It is the *discipline*: the refusal to let geometry be learned from examples, and the insistence that every number trace to a reason. That discipline is the innovation. Most teams cannot resist the corpus.
+
+### The user's unfair advantage
+The user is a Mechanical Engineering student. Encoding manufacturing judgment (PLA needs ≥3mm walls; NEMA17 = 31mm bolt circle; aluminium can go thinner; cantilever stress = M·c/I) **is** the hard, defensible part — and it is exactly what the user knows and what pure-CS competitors do not. The ME knowledge IS the product's core. Lean on it everywhere.
+
+---
+
+## 3. THE SCHEMA (the keystone)
+
+The schema has three **input** layers (the "why") and one **output** layer (geometry, tagged with provenance).
+
+### 3.1 Base spec — inputs
+```json
+{
+  "part": "motor_mount_bracket",
+  "requirements": {
+    "function": "mount motor to wall",
+    "load_case": "light",          // light | moderate | heavy
+    "safety_factor": 2.0
+  },
+  "interfaces": [
+    {
+      "id": "motor_face",
+      "standard": "NEMA17",        // AI writes THIS — never the numbers
+      "hardness": "fixed"
+    },
+    {
+      "id": "wall_face",
+      "fastener": "M4",
+      "count": 2,
+      "hardness": "required"
+    }
+  ],
+  "process": {
+    "method": "FDM",               // FDM | CNC | injection_molding
+    "material": "PLA"
+  }
+}
+```
+
+### 3.2 Hardness classes (on EVERY constraint)
+When two constraints collide, the system must know what is allowed to give. Four classes:
+
+- **`fixed`** — dictated by external reality/standards/physics. CANNOT move. (A NEMA17 *is* ~42mm.)
+- **`required`** — user hard-stated. A human *could* relax it, but the system won't on its own.
+- **`derived`** — computed downstream (e.g. wall thickness). The only class an objective may vary.
+- **`preference`** — soft/graded (e.g. "minimize weight"). Handled as an objective, see §3.5.
+
+A **conflict** = two non-relaxable constraints that cannot co-exist.
+
+### 3.3 Rules layer (deterministic, NO AI)
+Plain Python dicts. This is the user's encoded judgment. Examples:
+```
+NEMA17    → { bolt_circle: 31.0, bolt_count: 4, bolt_size: "M3", pilot_dia: 22.0, footprint: 42.3 }
+FDM + PLA → { min_wall: 3.0, draft_required: false, min_fillet: 1.0 }
+load=light + PLA → { wall = min_wall, ribs: none }
+```
+The rules layer also emits **spatial claims**, not just numbers (see §3.4). Test this layer in isolation.
+
+### 3.4 Claims layer (feasibility, between rules and geometry)
+Each rule expands to numbers **and** spatial claims so conflicts are detectable by arithmetic *before* the kernel is ever called:
+```
+claim A (from NEMA17, fixed):      footprint ≥ 42mm × 42mm
+claim B (from envelope, required): footprint ≤ 40mm
+→ 42 > 40 → INFEASIBLE
+```
+A conflict is simply an **unsatisfiable claim set**.
+
+### 3.5 Objectives (graded goals — the "minimize weight" case)
+An objective is **not** free-floating "make it good." It is a direction to push **derived** values, fenced on all sides by hard constraints that are themselves reasons:
+```json
+"objective": {
+  "minimize": "mass",
+  "by_varying": ["wall_thickness", "rib_count"],   // DERIVED values only — never fixed/required
+  "bounded_by": [
+    "stress <= yield / safety_factor",   // physics wall
+    "wall >= process.min_wall",          // manufacturing wall
+    "all interfaces still satisfied"      // bolt circle cannot move to save weight
+  ]
+}
+```
+Discipline: **an objective may only vary `derived` constraints, and every bound is itself a reason.** The optimizer slides values inside a cage built entirely of "becauses." The result still carries a `driven_by` (e.g. *"wall = 2.1mm because thinnest that keeps stress under yield at SF 2"*).
+
+For the **demo**, the optimizer is tiny: 1–2 named parameters (wall, rib count) against a couple of inequalities, using an **analytical** stress estimate (cantilever beam: `stress = M·c / I`). No FEA-in-the-loop, no ML — just a bounded numerical sweep. **LABEL IT HONESTLY** as a "first-order analytical estimate." Claiming FEA precision from a beam equation loses the engineering audience; owning the approximation builds trust.
+
+### 3.6 Output — geometry WITH provenance (the mic-drop)
+Every output value carries a **structured** `driven_by` object tracing it to its reason(s). **LOCKED: `driven_by` is a structured object, NOT a string.** Rationale: a flat string handles the *derive* case but cannot express the *optimize* case, where a value is pushed by one reason (the objective) and halted by another (the binding limit). Structure is the only form that survives all three behaviors (§3.8). Keep it minimal-but-extensible — do NOT expand into a large provenance ontology; this shape is enough.
+
+Locked shape:
+```json
+"wall_thickness_mm": {
+  "value": 2.1,
+  "unit": "mm",
+  "driven_by": {
+    "role": "optimized",               // derived | optimized | fixed
+    "source_type": "objective",        // process | interface | objective | requirement
+    "source_id": "minimize_mass",
+    "bound_by": "stress <= yield/SF",   // the binding limit; null for simple lookups
+    "explanation": "thinnest wall keeping stress under yield at SF 2"
+  }
+}
+```
+- Simple lookup → `role: "derived"`, `bound_by: null`. Example: bolt circle from NEMA17.
+- Optimized value → `role: "optimized"` with a real `bound_by`. Example: wall thinned by an objective until stress halts it.
+- Same shape both cases, so no rewrite when objectives are added.
+
+**The `driven_by` object is the single most defensible thing in the whole project.** Build everything around it.
+
+### 3.7 Conflict report (when infeasible)
+Instead of a broken/silently-fudged part:
+```json
+"status": "infeasible",
+"conflict": {
+  "between": ["motor_face", "envelope"],
+  "reason": "NEMA17 requires >=42mm footprint; envelope caps width at 40mm",
+  "resolutions": [
+    { "relax": "envelope",  "to": ">=42mm", "cost": "won't fit original wall space" },
+    { "change": "motor_face","to": "NEMA14", "cost": "smaller motor, less torque" }
+  ]
+}
+```
+No generation tool can produce this — it localizes the clash to specific reasons and lays out the real trade space, each option traced to its cost.
+
+### 3.8 The three behaviors (the spine)
+Every behavior produces a traceable `driven_by`. This consistency is the spine:
+1. **Derive** — lookup (NEMA17 → 31mm).
+2. **Refuse** — conflict report (infeasible claim set).
+3. **Optimize-within-reason** — bounded objective (thins wall, then tells you what stopped it).
+
+---
+
+## 4. THE DEMO (what we are building first)
+
+**"Reason-driven mounting bracket."** A bracket that mounts a stepper motor to a plate/wall. Boring part on purpose — the magic is *how* it is generated, not the part.
+
+Pipeline: **plain-English intent → AI emits constraint spec (NOT geometry) → rules+claims layer → build123d/CadQuery (drives OpenCascade) computes geometry → validation/pass-fail → render + export real STEP/STL.**
+
+### The two mic-drop moments
+1. **Live recompute:** *"actually it's a NEMA 23 now, switch to aluminium"* → bolt circle widens 31→47mm, walls thin (aluminium stronger), draft rules change — because they were never numbers, they were consequences. Show *which values changed and why* via `driven_by`.
+2. **The refusal:** ask for something impossible (NEMA17 in a 40mm envelope) → it declines, localizes the conflict, and offers costed resolutions.
+
+### Tech choices (locked)
+- **Geometry:** `build123d` or `CadQuery` (Python front-ends to OpenCascade). We do NOT write a kernel — that's ~1.5M lines / decades of work (Parasolid, ACIS, OpenCascade). We orchestrate one.
+- **AI step:** Claude via API does **text → spec JSON only**. Output constrained hard to the schema. It never emits a dimension.
+- **Stress:** analytical (cantilever) for the demo, honestly labelled.
+
+### Audience priority (locked)
+Win **engineers first** (a live recompute that is *actually correct*). General viewers (visual wow) and programmers (clean architecture) follow. A correct, modestly-pretty demo beats a gorgeous hollow one. The fatal failure is a slick UI wrapped around a core that fakes the recompute — an engineer exposes it in one question.
+
+---
+
+## 5. THE 10-DAY PLAN (realistic, assumes ~75% daily credits + user learning to code)
+
+Padded deliberately; things break. Each day has ONE win condition — stop when met.
+
+- **Day 1 — Environment + first geometry, expect pain.** Install build123d; export one hardcoded box to STEP/STL. WIN: a file opens in a viewer. (Setup is the fiddliest plumbing; may bleed into Day 2 — normal.)
+- **Day 2 — Rules layer (user's knowledge, no AI).** Lookup tables: NEMA standards, material→min_wall, load→wall. Pure dicts. Test in isolation.
+- **Day 3 — Spec → geometry core loop (no AI). THE VALIDATION GATE.** Hand-written spec → rules → build123d → correct bracket STEP. Hand-edit NEMA17/PLA → NEMA23/aluminium → correct new part. **If this works the thesis is proven. If not, STOP and fix — do not build UI on a cracked core.**
+- **Day 4 — Validation/reward layer.** Auto-checks: walls ≥ min, holes match bolt pattern, no missing material. Pass/fail report.
+- **Day 5 — Drop in the AI.** Claude API does text → spec JSON only. Everything downstream already trusted. Test messy English → clean spec.
+- **Days 6–7 — The wrapper.** Chat input, 3D viewer, live recompute moment. Becomes a *demo*.
+- **Day 8 — Mic-drop, polished.** "Edit a reason → rebuild + show `driven_by` trace" buttery. Pre-bake 2–3 scripted scenarios that land.
+- **Day 9 — Harden + fail gracefully.** "Mount a banana" declines cleanly, doesn't crash. Engineers probe edges.
+- **Day 10 — Buffer + rehearsal.** Something will be broken. Run the demo end-to-end 5×.
+
+**Protect Day 3 above all.** Everything else is theater hanging off whether the core loop genuinely recomputes correct geometry from changed reasons.
+
+---
+
+## 6. WORKING CONVENTIONS (credit-stretching + workflow)
+
+- **No background work.** The assistant only acts during a live turn. There is no accumulated progress between messages. Plan sessions accordingly.
+- **Paste this bible at the start of every session.** It is the only memory that carries forward.
+- **Run code yourself, paste real errors back.** A real traceback beats ten speculative fixes.
+- **Ask for diffs, not whole-file rewrites,** once files get big. ("Change just the wall function.")
+- **Decide the day's win condition before spending.** When met, stop — don't let a working day drift into credit-eating tinkering.
+- **Spend planning thought when cheap; save heavy generation for when the spec is locked.** Re-architecting after 400 lines is the costliest mistake.
+- **Learning-while-building is a goal, not a side effect.** Prefer explanations the user can follow over black-box output; the user is new to code and wants to understand each step.
+- **Container-green ≠ machine-green. The assistant may de-risk a day in its Linux container, but the day's gate is only CLOSED when the user runs it on local Windows and confirms.** (This caught nothing dangerous on Days 1–4, but it is the cheap habit that guarantees it never will.)
+
+---
+
+## 7. KNOWN ROADBLOCKS / HONEST CAVEATS
+
+- The CAD kernel is the deepest dependency; we orchestrate, never write, one.
+- You cannot "just fine-tune a reasoning model" into this — there is no corpus of (intent-graph → manufacturable-geometry) pairs, because the representation is being invented here. Creating that representation IS the work; fine-tuning shifts format, not capability.
+- The analytical stress model is an approximation — label it as such.
+- Environment setup (OpenCascade/build123d install + clean export to a viewer) is the most likely thing to eat time early. Boring, fiddly, normal.
+- Full vision (replacing CAD engineers end-to-end) is a *company over years*, not a solo first project. The demo is a *proof of the reframe*, scoped to be finishable.
+- **Categorical consequences (bolt_count, ribs, draft_required, bolt_size string) live OUTSIDE the float-only keystone for now.** The keystone holds `float + unit`; categoricals are deliberately left out rather than bending the locked §3.6 shape. Consumers that need a count (e.g. the validator's 4-bolt pattern assumption) hardcode the common case for the demo. This is a tracked open question (§10), not a bug — but every layer that assumes a categorical should say so out loud.
+
+---
+
+## 8. STATUS LOG (update every session — newest at top)
+
+- **[2026-06-04] Day 5 — Drop in the AI. WIN MET AND CLOSED ON USER MACHINE.** `ai_spec.py` (Google Gemini free tier, `gemini-2.5-flash`, structured output via Pydantic `Spec`, thinking disabled, `temperature=0`) turns messy English → clean, **dimension-free** spec. Three test intents demonstrate all three spine behaviors from plain English, confirmed on local Windows: (1) NEMA23/alu/CNC/light with a *stated* "two M4 bolts 30mm apart" → resolves fully (`ok()==True`); (2) NEMA17/PLA with M3×2 but *no stated spacing* → refused `('interface_spacing','wall_face')` (won't invent a mating fact); (3) NEMA34 → refused `('interface_standard','NEMA34')` (un-encoded standard transcribed faithfully, not coerced). `assert_no_smuggled_dimensions` silent on all three (the schema has no computed-dimension field; the only reason-numbers it permits are `count`, `safety_factor`, and a *stated* `spacing_mm`). The model also correctly inferred FDM/CNC, load cases, counts, and left `safety_factor` null (uninvented). QUALITY PASS this session: (a) fixed a real bug — `hardness` had been LLM-judged and was inconsistent (intent-1 wall face wrongly `fixed`); it is now assigned deterministically from interface type in code (standard→fixed, fastener→required), re-confirmed consistent across all three intents on the user machine; (b) hardened the call — thinking off, retry-with-backoff on transient API errors (429/500/503) for the free-tier rate limit (real 4xx re-raised immediately), and a clear error on an empty/non-fabrication response. The AI provider is a swappable implementation detail (schema/prompt/`resolve()` hand-off are provider-agnostic — see DECISION LOG). Downstream is trusted AND independently checkable (Days 3–4), so the AI had the easiest job behind the hardest safety net — and the moat survived it going in front. SETUP NOTES: free Gemini key from aistudio.google.com/apikey (no card) lives in env var `GEMINI_API_KEY` (never in source/chat); SDK is `google-genai==2.8.0` (NOT the deprecated `google-generativeai`), installed via `py -3.12 -m pip install google-genai`. OPEN: (1) a *stated* `fit_class` (e.g. "loose fit") has no field in the AI schema yet — same family as `spacing_mm`, add when a scenario states one (§10); (2) categorical consequences still outside the float keystone (§7, §10); (3) the geometric conflict report (§3.7) and spatial claims layer (§3.4) still deferred to Day 9. NEXT: Day 6 — the wrapper (chat input, 3D viewer, live recompute moment); the first day this stops being a pipeline and becomes a *demo*.
+
+- **[2026-06-03] Day 4 — Validation/reward layer. WIN MET AND CLOSED ON USER MACHINE.** `validate.py` takes `(part, spec)`, independently calls `resolve()` and re-derives expected geometry from the reasons, then INTERROGATES THE BUILT SOLID — never the builder's layout numbers: (1) probe-measured plate thickness ≥ `min_wall` (a thin column drilled through each plate at a hole-free point, reading realized thickness off the actual solid); (2) all 7 holes checked open-at-axis AND ring-surrounded-by-material — this catches off-pattern placement AND edge blow-out, neither of which a volume check alone can see; (3) total volume vs a reason-derived expectation (no missing material / holes really cut); (4) bbox vs reason-derived plate extents. It shares NOTHING with `day3_bracket` except the spec + `rules.py` (the source of truth for the *why*), so it cannot rubber-stamp a builder bug — a misplaced hole is checked against the *correct* coordinate and fails. Emits a structured `Report` (list of `Check`s, an overall verdict, each check naming the reason it enforces) — this is the clean reward signal Day 5's AI step reads. IN-CONTAINER RESULT: both good parts PASS 13/13; THREE deliberately broken parts FAIL — (a) holes never cut; (b) motor square shifted 5mm [volume barely moved (~8mm³) yet the placement probe caught all four holes — the key teeth demo, exactly the faked-recompute failure §4 warns of]; (c) the NEMA17 part judged against the NEMA23 spec. **GATE CLOSED on user machine — `py -3.12 validate.py` on local Windows (2026-06-03) reproduced the container result bit-for-bit: both good parts PASS 13/13, all three broken parts FAIL with identical numbers (good volumes 9749.2 / 6262.1 mm³; broken-volume diffs 1344.77 / 8.08 / 3487.08 mm³). Confirms the placement probe catches the 5mm-shifted pattern that the volume check alone misses (diff only 8.08mm³).** OPEN: `bolt_count` is a categorical consequence (4-bolt square assumed; true for NEMA17/23) still outside the float-only keystone — same family as Day 3's ribs/draft (see §7, §10). NEXT: Day 5 — drop in the AI (Claude API: messy English → spec JSON only, never a dimension). Downstream is now both trusted AND independently checkable, so the AI gets the easiest possible job behind the hardest possible safety net. FIRST DAY-5 TASK before any network code: decide how the Anthropic API key lives on the user's machine (env var, not in source).
+
+- **[2026-06-03] Day 3 — Spec→geometry core loop. THE VALIDATION GATE. WIN MET AND CLOSED ON USER MACHINE.** `day3_bracket.py` builds an L-bracket purely from `resolve(spec).values` — zero dimension literals; layout numbers are compositions of reasons (`max(footprint, pattern+2·margin)` etc.). The recompute NEMA17/FDM/PLA → NEMA23/CNC/aluminium produced a correct, different, valid part with no geometry edited: pattern 31→47.14, motor clearance 3.4→5.5 (M3→M5, ISO 273), pilot 22→38.1, wall 3.0→1.0; wall face held constant (reason unchanged). Both parts validate as one fused solid, round-trip through STEP with volume unchanged, and a hand-computed volume (~9750mm³) matches the builder (9749.2) — confirming holes are actually cut, not just blocks unioned. `rules.py` extended this session (see DECISION LOG). Ran end-to-end in the Linux container as a de-risk; **GATE CLOSED on user machine — both STEP files opened in BambuStudio and visually confirmed (2026-06-03): clean L-form, four-hole motor square + central pilot bore on the shelf, vertical two-bolt column on the wall plate, NEMA23 part chunkier in footprint but thinner-walled; all four checks correct on both the NEMA17/PLA and NEMA23/alu parts.** OPEN: (1) the "refuse" behavior (§3.8 #2) currently lives only at the `resolve()` level (unknown standard, missing spacing) — the *geometric* conflict report (§3.7, envelope vs footprint) and the spatial claims layer (§3.4) are still deferred to Day 9 / the claims path; (2) categorical consequences (ribs, draft) still out of the float-only keystone. NEXT: Day 4 — validation/reward layer (walls ≥ min, holes match pattern, no missing material), pass/fail report. [Day 4 now built — see entry above.]
+
+- **[2026-06-02] Day 2 — Rules layer + robustness pass. WIN MET.** `rules.py`: three pure-dict tables + `resolve(spec)` emitting `DrivenValue`s via `provenance.py`, all `role:"derived"`. Hardened beyond the literal win: `resolve()` now returns `ResolveResult(.values, .unresolved)` — a reason GIVEN-BUT-UNKNOWN (typo'd/un-encoded standard, unknown material/load) is surfaced via `.unresolved` / `.ok()`, never silently swallowed; structural guards fail malformed specs loudly. Self-test covers numbers, provenance, the NEMA17→NEMA23 / PLA→aluminium recompute (incl. `source_id` moving), light/moderate/heavy load, unknown-reason reporting, and malformed-input rejection. CONTRACT NOTE for Day 3: consume `resolve(spec).values`. OPEN: (1) verify NEMA23/aluminium numbers; (2) categorical consequences vs float-only keystone — defer; (3) spatial claims + real conflict report (§3.4/§3.7) deferred to the conflict path. NEXT: Day 3 — spec→geometry core loop in build123d, THE VALIDATION GATE.
+
+- **[2026-06-01] Day 1 — Environment + first geometry + keystone scaffolded. WIN MET ON USER'S MACHINE.** build123d 0.10.0 on local Windows + Python 3.12.10; `day1_box.py` builds a 20×20×10 box, exports valid STEP+STL, AND round-trip-validates (re-imports the STEP and confirms volume is unchanged). Opens in BambuStudio. GOTCHA LOGGED: python.org now defaults to the "Python Install Manager," and the newest Python (3.14) has NO prebuilt wheels for the build123d stack yet — numpy tried to compile from source and failed for lack of a C compiler. Fix locked: install Python 3.12 via `py install 3.12` and target it with `py -3.12 ...`. FOUNDATION ADDED beyond the literal Day 1 win: (1) round-trip validity check in `day1_box.py`; (2) `provenance.py` — the §3.6 `driven_by` keystone as tested, isolated code covering all three §3.8 behaviors (derive/optimize/fixed), with validation that rejects malformed reasons (e.g. an "optimized" value with no binding limit); (3) `requirements.txt` pinning `build123d==0.10.0` + recording the Python 3.12 constraint. The keystone is now runnable CODE, so Day 3 *populates* it rather than inventing it under pressure. The box itself stays an honest hardcoded literal (no faked provenance) until reasons exist. NEXT: Day 2 — rules layer (NEMA/material/load lookup dicts, pure Python, no AI, tested in isolation), emitting `DrivenValue`s via `provenance.py`. First real removal of hardcoded numbers.
+
+- **[DATE TBD] Session 0 — Strategy & schema lock.** Thesis, hardness classes, claims layer, conflict report, bounded objective all agreed. Schema locked into this bible. Tech stack chosen (build123d/CadQuery + Claude API). 10-day plan set. `driven_by` locked as a structured object (§3.6). Nothing built yet. NEXT: Day 1 — environment setup + export a hardcoded box to STEP/STL.
+
+---
+
+## 9. DECISION LOG (so settled questions aren't relitigated)
+
+- **Generation vs constraint-solving →** constraint-solving. Locked.
+- **Slicing/layers approach →** rejected (discards feature tree, intent, tolerancing; mesh is lossy bottom of the stack).
+- **"Machine-language CAD" →** rejected (CAD's high-level operation language IS the native tongue of the *problem*; the low level = dumb triangles).
+- **Retrieval/corpus of example geometry →** rejected for geometry; permitted ONLY to propose new reasoning rules for human verification.
+- **Wedge: reasoning engine vs geometry compiler →** geometry compiler (bounded, verifiable, demoable, clean reward signal). Reasoning engine is the long-game moat to grow into.
+- **Demo polish vs purity →** prove the core (Day 3) BEFORE polishing. Engineers are the first audience to win.
+- **Stress model for demo →** analytical cantilever, honestly labelled. FEA-in-the-loop deferred.
+- **`driven_by` provenance form →** structured object, NOT string. Minimal-but-extensible shape locked in §3.6 (role / source_type / source_id / bound_by / explanation). Chosen because a string cannot express the optimize case (pushed by objective, halted by binding limit). Locked.
+- **Python version is a project constraint →** Python 3.12 (run via `py -3.12`), NOT the latest. The newest Python (3.14 as of this writing) outruns the prebuilt wheels for the CAD stack, forcing a source compile of numpy that fails without a C compiler. Recorded in `requirements.txt`. Locked.
+- **Provenance keystone built before Day 3 →** `driven_by` implemented as tested, isolated code (`provenance.py`) ahead of its scheduled emergence, per this bible's own "lock the spec before heavy generation" (§6). Downstream layers (Days 2–5) populate the shape; they do not redefine it. Locked.
+- **NEMA hole-pattern key renamed `bolt_circle_mm` → `hole_spacing_mm`.** Value is center-to-center of adjacent holes (the square's side), NOT a bolt-circle diameter. NEMA17 = 31.0 (corner circle ≈43.8), NEMA23 = 47.14. Holes placed at (±spacing/2, ±spacing/2). Renamed so no downstream consumer misreads spacing as a diameter and builds an unmountable part. Locked.
+- **Hole diameters derived from ISO 273, not typed.** New `ISO273_CLEARANCE` table (M3/M4/M5 × close/normal/loose), verified against the standard. New soft `fit_class` reason, default `normal` (ISO 273 "when in doubt, medium fit"). A bad fit class is surfaced as `unresolved`. FDM print-shrinkage adjustment deferred to a future FDM rule, not fudged in now. Locked.
+- **Edge-margin rule = 2× fastener nominal diameter**, emitted as a `requirement` reason (6mm for M3, 8mm for M4, 10mm for M5). Locked.
+- **Wall-bolt spacing = stated `required` mating fact** (provenance role `fixed`, source_type `interface`). Stated → used; unstated on a multi-bolt face → `unresolved` (a refusal), never invented. The geometric fallback (width − 2·margin) was **rejected** as an invariant-violating faked derivation. The structural derivation (spacing from overturning moment) is promoted to §10 as a future second optimize-within-reason candidate. Locked.
+- **Demo bracket topology = single L-bracket, locked.** Chosen because the bending joint is the only single-part form on which all three §3.8 behaviors can be shown (a flat plate carries the motor in shear and gives the optimizer nothing to push against). Topology *selection* (plate/L/gusset as a consequence of load) promoted to §10 — thesis-aligned, a strong Day-8 second scenario, but out of scope for the gate day.
+- **Demo wall spacing = 30mm, vertical column of 2.** Vertical is structurally forced: the two bolts resist the motor's overturning moment best when separated along the moment direction (bolt tension ≈ moment / spacing). 30mm gives a ~46mm wall plate, proportionate to the ~43mm motor plate. Locked for the demo.
+- **Validation layer (Day 4) is independent of the builder, by construction.** `validate.py` takes `(part, spec)`, re-resolves and re-derives expected geometry from the reasons, and probes the actual fused solid — it NEVER imports `day3_bracket`'s layout numbers. Rationale: a validator fed the builder's own hole positions rubber-stamps the builder's mistakes; the validator must compute where geometry MUST be from the reasons and check the solid against that. Sharing `rules.py` is correct (it is the source of truth for the *why*); sharing the builder's geometry output would be circular. Mechanism: a small test cube reports material vs void at a point; a thin column measures realized thickness. Holes are checked open-at-axis (placement/presence) AND ring-surrounded-by-material (not blown past an edge) — the latter catches what a volume check cannot (a 5mm-shifted pattern changes volume by ~8mm³ but fails the placement probe). The edge-margin reason is what guarantees the ring-probe fits inside the plate — one reason makes another's check valid. Report is a list of `Check`s, each naming the reason it enforces; `all_passed()` is the reward signal Day 5 reads. Locked.
+- **AI provider for the text→spec step → Google Gemini free tier (`gemini-2.5-flash`), via structured output.** SUPERSEDES the §4 "Claude API" choice, on cost grounds (free, no credit card; the user did not want to attach billing). Mechanism: the spec is defined as Pydantic models (`Spec`) passed as Gemini's `response_schema`, so the prime invariant stays enforced **by construction** — the schema has no computed-dimension field. `standard`/`material`/`fastener` are deliberately FREE STRINGS so an un-encoded value (e.g. "NEMA34") reaches `resolve().unresolved` (the Day-2 refusal) instead of being silently coerced; closed project vocabulary (`load_case`, `method`) is enum-constrained. **Provider is explicitly a swappable implementation detail, not an architectural lock** — schema, system prompt, and the `resolve()` hand-off are provider-agnostic; only the client call differs. SDK: `google-genai` (NOT the deprecated `google-generativeai`); key in env var `GEMINI_API_KEY`. Locked.
+- **AI `Spec` schema carries an optional `interfaces[].spacing_mm`.** Propagates the locked wall-bolt-spacing decision (stated `fixed` mating fact) into the Day-5 AI layer, which otherwise had no field for it — so no multi-bolt face could reach `ok()==True` via the AI path. The model may set it ONLY to transcribe a spacing the user explicitly states for existing mating holes; never invent/estimate/derive (enforced by the system prompt AND added to `assert_no_smuggled_dimensions`'s allowlist alongside `count`/`safety_factor`). Field name `spacing_mm` matches `rules.py` (`iface.get("spacing_mm")`). Not a new invariant decision — a consistency fix. Locked.
+- **`hardness` is assigned deterministically in code, NOT emitted by the AI.** Standard-defined face → `fixed`; plain fastener face → `required` (per §3.1/§3.2), via `_assign_hardness()` in `ai_spec.py`. Removed from the LLM-emitted schema because it is a *classification* (which constraint may give in a conflict), not transcription, and the model was observed labeling it inconsistently (Day 5: a user-chosen wall face mislabeled `fixed`) — which would corrupt the §3.7 conflict logic that keys off hardness. Establishes the general rule: the AI transcribes, code classifies (if a field has a single correct value derivable from other fields, code sets it, not the LLM). Locked.
+- **AI call hardened (Day 5).** Thinking disabled (`thinking_budget=0`) since the task is transcription not reasoning → faster, cheaper, deterministic at `temperature=0`. Retry-with-backoff (1/2/4s) on transient API errors (429 rate-limit, 500, 503) so the Day-6 interactive recompute survives the free-tier 15 RPM cap; real 4xx (400/401/403) re-raised immediately so a bad key isn't hidden. Clear `RuntimeError` on an empty/non-fabrication response instead of a cryptic `None` crash. Locked.
+
+---
+
+## 10. OPEN QUESTIONS (next things to pressure-test)
+
+- How the claims layer composes when 3+ interfaces interact (pairwise vs global feasibility check).
+- Minimal viable 3D viewer choice for the wrapper (embedded STEP/STL viewer vs three.js).
+- Schema representation for assemblies (multiple parts + their mating interfaces) — deferred past the single-bracket demo.
+- **Categorical consequences vs the float-only keystone (RECURRING).** `bolt_count`, `ribs`, `draft_required`, `bolt_size` are categorical, and currently live outside the §3.6 keystone (which holds `float + unit`). The Day-4 validator hardcodes a 4-bolt square pattern as a result. Decision needed before a standard with a non-4 bolt count (or a ribbed topology) enters: either (a) a parallel categorical-provenance shape, or (b) a minimal extension of the keystone. Do NOT bloat §3.6 reflexively — weigh it when a real driver appears (likely the heavy-load topology scenario below).
+- **Stated `fit_class` has no field in the AI `Spec` schema yet (NEW, Day 5).** `rules.py` already honours a top-level `fit_class` reason (default `normal`), but `ai_spec.py` provides no way for the model to transcribe a user-stated fit (e.g. "loose fit so the printed holes aren't tight"). Same family as the Day-5 `spacing_mm` addition: a soft reason the AI may transcribe but never invent. Add an optional field when a demo scenario actually states a fit; until then the deterministic default stands. Cheap, deferred.
+- **Topology selection as a `driven_by` consequence (PROMOTED, thesis-aligned).** Let load *choose the form* — flat plate (light) vs L (moderate) vs L+gusset (heavy) — so the system derives not just the numbers but the *shape itself* from reasons. This is the purest expression of "store reasons, derive numbers." Deferred past the Day-3 gate because each topology is its own build123d construction, validation pass, and stress model (`M·c/I` is clean for the L, not for a gusset where `I` changes non-trivially). Strong candidate for a second Day-8 scripted scenario ("switch to heavy load → a rib appears, *because*").
+- **Structural derivation of wall-bolt spacing (PROMOTED).** Today the wall-bolt spacing is a stated `required` fact. A future version can *derive* it from the motor's overturning moment (spacing chosen to keep bolt tension under a limit), making it a SECOND optimize-within-reason candidate alongside wall thickness — `role` would shift from `fixed` to `optimized`, the same recompute story the rest of the system already tells. Needs the moment model (Day 5+ optimize layer).

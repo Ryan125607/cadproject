@@ -1,0 +1,249 @@
+# PROJECT BIBLE — Reason-Driven CAD (working title)
+
+> **PURPOSE OF THIS DOCUMENT.** This is the single source of truth for the project. It is written to be pasted into a *fresh* chat at the start of any session. A new assistant instance has **no memory of prior sessions** — this file IS the memory. Read it fully before proposing anything. Update the STATUS LOG at the bottom at the end of every working session.
+
+---
+
+## 0. HOW TO USE THIS FILE (read first)
+
+- This project is built in **active, in-the-loop sessions**. The assistant does **not** run in the background, does not accumulate work between messages, and does not "absorb credits over time." Progress happens only during live exchanges where the user runs code and pastes results back. If a session opens with an expectation of background progress, gently correct it — see §6.
+- At the **start** of a session: the user pastes this whole file. The assistant gets oriented from it, not from memory.
+- At the **end** of a session: the assistant updates §8 STATUS LOG and §9 DECISION LOG, and hands back the revised file for the user to save. The file is the baton.
+- Work in **small win-conditions per session** (see §5). Stop when the day's win condition is met.
+
+---
+
+## 1. THE ONE-SENTENCE THESIS
+
+**Store reasons, derive numbers.** Every dimension in the model exists because of a stated engineering reason; numbers are *computed consequences* of those reasons, never hand-entered values.
+
+This is a **constraint-solving / reason-compiling** approach, deliberately opposed to the **generation** approach taken by current text-to-CAD tools (Zoo/Text-to-CAD, Adam, Spline AI, Autodesk/nTop generative design). Those tools produce a *shape* and discard the *why*. This project produces a *why-graph* and compiles geometry from it.
+
+### THE PRIME INVARIANT (do not violate)
+> No geometric value is ever stored as a literal input. `bolt_circle = 31mm` is **forbidden** as an input. The system stores `interface: NEMA17` (a reason) and a deterministic lookup *guarantees* 31.0mm downstream. The number is always a consequence.
+
+If a proposed feature requires storing a raw dimension as a primary input, it is drifting toward generation — stop and re-derive it from a reason.
+
+---
+
+## 2. WHY THIS IS THE MOAT (anti-drift notes for future sessions)
+
+Future sessions will feel a repeated pull back toward **example-learning / retrieval of geometry** ("train on a corpus of brackets, copy the common shape"). **Resist it.** That is the generation camp in disguise. It is lossy, it produces plausible-but-wrong features, and it cannot explain *why* — only *what was common*. "Most brackets look like this" is not engineering.
+
+Retrieval/LLM corpora have **exactly one permitted lane**: expanding the *reasoning layer* (proposing new constraint *rules* for a human to verify and add to the lookup tables, e.g. when a user references a standard not yet encoded). Retrieval may feed the library of **whys**. It may **never** feed the library of **shapes**.
+
+The uniqueness of this project is **not** a clever ML trick. It is the *discipline*: the refusal to let geometry be learned from examples, and the insistence that every number trace to a reason. That discipline is the innovation. Most teams cannot resist the corpus.
+
+### The user's unfair advantage
+The user is a Mechanical Engineering student. Encoding manufacturing judgment (PLA needs ≥3mm walls; NEMA17 = 31mm bolt circle; aluminium can go thinner; cantilever stress = M·c/I) **is** the hard, defensible part — and it is exactly what the user knows and what pure-CS competitors do not. The ME knowledge IS the product's core. Lean on it everywhere.
+
+---
+
+## 3. THE SCHEMA (the keystone)
+
+The schema has three **input** layers (the "why") and one **output** layer (geometry, tagged with provenance).
+
+### 3.1 Base spec — inputs
+```json
+{
+  "part": "motor_mount_bracket",
+  "requirements": {
+    "function": "mount motor to wall",
+    "load_case": "light",          // light | moderate | heavy
+    "safety_factor": 2.0
+  },
+  "interfaces": [
+    {
+      "id": "motor_face",
+      "standard": "NEMA17",        // AI writes THIS — never the numbers
+      "hardness": "fixed"
+    },
+    {
+      "id": "wall_face",
+      "fastener": "M4",
+      "count": 2,
+      "hardness": "required"
+    }
+  ],
+  "process": {
+    "method": "FDM",               // FDM | CNC | injection_molding
+    "material": "PLA"
+  }
+}
+```
+
+### 3.2 Hardness classes (on EVERY constraint)
+When two constraints collide, the system must know what is allowed to give. Four classes:
+
+- **`fixed`** — dictated by external reality/standards/physics. CANNOT move. (A NEMA17 *is* ~42mm.)
+- **`required`** — user hard-stated. A human *could* relax it, but the system won't on its own.
+- **`derived`** — computed downstream (e.g. wall thickness). The only class an objective may vary.
+- **`preference`** — soft/graded (e.g. "minimize weight"). Handled as an objective, see §3.5.
+
+A **conflict** = two non-relaxable constraints that cannot co-exist.
+
+### 3.3 Rules layer (deterministic, NO AI)
+Plain Python dicts. This is the user's encoded judgment. Examples:
+```
+NEMA17    → { bolt_circle: 31.0, bolt_count: 4, bolt_size: "M3", pilot_dia: 22.0, footprint: 42.3 }
+FDM + PLA → { min_wall: 3.0, draft_required: false, min_fillet: 1.0 }
+load=light + PLA → { wall = min_wall, ribs: none }
+```
+The rules layer also emits **spatial claims**, not just numbers (see §3.4). Test this layer in isolation.
+
+### 3.4 Claims layer (feasibility, between rules and geometry)
+Each rule expands to numbers **and** spatial claims so conflicts are detectable by arithmetic *before* the kernel is ever called:
+```
+claim A (from NEMA17, fixed):      footprint ≥ 42mm × 42mm
+claim B (from envelope, required): footprint ≤ 40mm
+→ 42 > 40 → INFEASIBLE
+```
+A conflict is simply an **unsatisfiable claim set**.
+
+### 3.5 Objectives (graded goals — the "minimize weight" case)
+An objective is **not** free-floating "make it good." It is a direction to push **derived** values, fenced on all sides by hard constraints that are themselves reasons:
+```json
+"objective": {
+  "minimize": "mass",
+  "by_varying": ["wall_thickness", "rib_count"],   // DERIVED values only — never fixed/required
+  "bounded_by": [
+    "stress <= yield / safety_factor",   // physics wall
+    "wall >= process.min_wall",          // manufacturing wall
+    "all interfaces still satisfied"      // bolt circle cannot move to save weight
+  ]
+}
+```
+Discipline: **an objective may only vary `derived` constraints, and every bound is itself a reason.** The optimizer slides values inside a cage built entirely of "becauses." The result still carries a `driven_by` (e.g. *"wall = 2.1mm because thinnest that keeps stress under yield at SF 2"*).
+
+For the **demo**, the optimizer is tiny: 1–2 named parameters (wall, rib count) against a couple of inequalities, using an **analytical** stress estimate (cantilever beam: `stress = M·c / I`). No FEA-in-the-loop, no ML — just a bounded numerical sweep. **LABEL IT HONESTLY** as a "first-order analytical estimate." Claiming FEA precision from a beam equation loses the engineering audience; owning the approximation builds trust.
+
+### 3.6 Output — geometry WITH provenance (the mic-drop)
+Every output value carries a **structured** `driven_by` object tracing it to its reason(s). **LOCKED: `driven_by` is a structured object, NOT a string.** Rationale: a flat string handles the *derive* case but cannot express the *optimize* case, where a value is pushed by one reason (the objective) and halted by another (the binding limit). Structure is the only form that survives all three behaviors (§3.8). Keep it minimal-but-extensible — do NOT expand into a large provenance ontology; this shape is enough.
+
+Locked shape:
+```json
+"wall_thickness_mm": {
+  "value": 2.1,
+  "unit": "mm",
+  "driven_by": {
+    "role": "optimized",               // derived | optimized | fixed
+    "source_type": "objective",        // process | interface | objective | requirement
+    "source_id": "minimize_mass",
+    "bound_by": "stress <= yield/SF",   // the binding limit; null for simple lookups
+    "explanation": "thinnest wall keeping stress under yield at SF 2"
+  }
+}
+```
+- Simple lookup → `role: "derived"`, `bound_by: null`. Example: bolt circle from NEMA17.
+- Optimized value → `role: "optimized"` with a real `bound_by`. Example: wall thinned by an objective until stress halts it.
+- Same shape both cases, so no rewrite when objectives are added.
+
+**The `driven_by` object is the single most defensible thing in the whole project.** Build everything around it.
+
+### 3.7 Conflict report (when infeasible)
+Instead of a broken/silently-fudged part:
+```json
+"status": "infeasible",
+"conflict": {
+  "between": ["motor_face", "envelope"],
+  "reason": "NEMA17 requires >=42mm footprint; envelope caps width at 40mm",
+  "resolutions": [
+    { "relax": "envelope",  "to": ">=42mm", "cost": "won't fit original wall space" },
+    { "change": "motor_face","to": "NEMA14", "cost": "smaller motor, less torque" }
+  ]
+}
+```
+No generation tool can produce this — it localizes the clash to specific reasons and lays out the real trade space, each option traced to its cost.
+
+### 3.8 The three behaviors (the spine)
+Every behavior produces a traceable `driven_by`. This consistency is the spine:
+1. **Derive** — lookup (NEMA17 → 31mm).
+2. **Refuse** — conflict report (infeasible claim set).
+3. **Optimize-within-reason** — bounded objective (thins wall, then tells you what stopped it).
+
+---
+
+## 4. THE DEMO (what we are building first)
+
+**"Reason-driven mounting bracket."** A bracket that mounts a stepper motor to a plate/wall. Boring part on purpose — the magic is *how* it is generated, not the part.
+
+Pipeline: **plain-English intent → AI emits constraint spec (NOT geometry) → rules+claims layer → build123d/CadQuery (drives OpenCascade) computes geometry → validation/pass-fail → render + export real STEP/STL.**
+
+### The two mic-drop moments
+1. **Live recompute:** *"actually it's a NEMA 23 now, switch to aluminium"* → bolt circle widens 31→47mm, walls thin (aluminium stronger), draft rules change — because they were never numbers, they were consequences. Show *which values changed and why* via `driven_by`.
+2. **The refusal:** ask for something impossible (NEMA17 in a 40mm envelope) → it declines, localizes the conflict, and offers costed resolutions.
+
+### Tech choices (locked)
+- **Geometry:** `build123d` or `CadQuery` (Python front-ends to OpenCascade). We do NOT write a kernel — that's ~1.5M lines / decades of work (Parasolid, ACIS, OpenCascade). We orchestrate one.
+- **AI step:** Claude via API does **text → spec JSON only**. Output constrained hard to the schema. It never emits a dimension.
+- **Stress:** analytical (cantilever) for the demo, honestly labelled.
+
+### Audience priority (locked)
+Win **engineers first** (a live recompute that is *actually correct*). General viewers (visual wow) and programmers (clean architecture) follow. A correct, modestly-pretty demo beats a gorgeous hollow one. The fatal failure is a slick UI wrapped around a core that fakes the recompute — an engineer exposes it in one question.
+
+---
+
+## 5. THE 10-DAY PLAN (realistic, assumes ~75% daily credits + user learning to code)
+
+Padded deliberately; things break. Each day has ONE win condition — stop when met.
+
+- **Day 1 — Environment + first geometry, expect pain.** Install build123d; export one hardcoded box to STEP/STL. WIN: a file opens in a viewer. (Setup is the fiddliest plumbing; may bleed into Day 2 — normal.)
+- **Day 2 — Rules layer (user's knowledge, no AI).** Lookup tables: NEMA standards, material→min_wall, load→wall. Pure dicts. Test in isolation.
+- **Day 3 — Spec → geometry core loop (no AI). THE VALIDATION GATE.** Hand-written spec → rules → build123d → correct bracket STEP. Hand-edit NEMA17/PLA → NEMA23/aluminium → correct new part. **If this works the thesis is proven. If not, STOP and fix — do not build UI on a cracked core.**
+- **Day 4 — Validation/reward layer.** Auto-checks: walls ≥ min, holes match bolt pattern, no missing material. Pass/fail report.
+- **Day 5 — Drop in the AI.** Claude API does text → spec JSON only. Everything downstream already trusted. Test messy English → clean spec.
+- **Days 6–7 — The wrapper.** Chat input, 3D viewer, live recompute moment. Becomes a *demo*.
+- **Day 8 — Mic-drop, polished.** "Edit a reason → rebuild + show `driven_by` trace" buttery. Pre-bake 2–3 scripted scenarios that land.
+- **Day 9 — Harden + fail gracefully.** "Mount a banana" declines cleanly, doesn't crash. Engineers probe edges.
+- **Day 10 — Buffer + rehearsal.** Something will be broken. Run the demo end-to-end 5×.
+
+**Protect Day 3 above all.** Everything else is theater hanging off whether the core loop genuinely recomputes correct geometry from changed reasons.
+
+---
+
+## 6. WORKING CONVENTIONS (credit-stretching + workflow)
+
+- **No background work.** The assistant only acts during a live turn. There is no accumulated progress between messages. Plan sessions accordingly.
+- **Paste this bible at the start of every session.** It is the only memory that carries forward.
+- **Run code yourself, paste real errors back.** A real traceback beats ten speculative fixes.
+- **Ask for diffs, not whole-file rewrites,** once files get big. ("Change just the wall function.")
+- **Decide the day's win condition before spending.** When met, stop — don't let a working day drift into credit-eating tinkering.
+- **Spend planning thought when cheap; save heavy generation for when the spec is locked.** Re-architecting after 400 lines is the costliest mistake.
+- **Learning-while-building is a goal, not a side effect.** Prefer explanations the user can follow over black-box output; the user is new to code and wants to understand each step.
+
+---
+
+## 7. KNOWN ROADBLOCKS / HONEST CAVEATS
+
+- The CAD kernel is the deepest dependency; we orchestrate, never write, one.
+- You cannot "just fine-tune a reasoning model" into this — there is no corpus of (intent-graph → manufacturable-geometry) pairs, because the representation is being invented here. Creating that representation IS the work; fine-tuning shifts format, not capability.
+- The analytical stress model is an approximation — label it as such.
+- Environment setup (OpenCascade/build123d install + clean export to a viewer) is the most likely thing to eat time early. Boring, fiddly, normal.
+- Full vision (replacing CAD engineers end-to-end) is a *company over years*, not a solo first project. The demo is a *proof of the reframe*, scoped to be finishable.
+
+---
+
+## 8. STATUS LOG (update every session — newest at top)
+
+- **[DATE TBD] Session 0 — Strategy & schema lock.** Thesis, hardness classes, claims layer, conflict report, bounded objective all agreed. Schema locked into this bible. Tech stack chosen (build123d/CadQuery + Claude API). 10-day plan set. `driven_by` locked as a structured object (§3.6). Nothing built yet. NEXT: Day 1 — environment setup + export a hardcoded box to STEP/STL.
+
+---
+
+## 9. DECISION LOG (so settled questions aren't relitigated)
+
+- **Generation vs constraint-solving →** constraint-solving. Locked.
+- **Slicing/layers approach →** rejected (discards feature tree, intent, tolerancing; mesh is lossy bottom of the stack).
+- **"Machine-language CAD" →** rejected (CAD's high-level operation language IS the native tongue of the *problem*; the low level = dumb triangles).
+- **Retrieval/corpus of example geometry →** rejected for geometry; permitted ONLY to propose new reasoning rules for human verification.
+- **Wedge: reasoning engine vs geometry compiler →** geometry compiler (bounded, verifiable, demoable, clean reward signal). Reasoning engine is the long-game moat to grow into.
+- **Demo polish vs purity →** prove the core (Day 3) BEFORE polishing. Engineers are the first audience to win.
+- **Stress model for demo →** analytical cantilever, honestly labelled. FEA-in-the-loop deferred.
+- **`driven_by` provenance form →** structured object, NOT string. Minimal-but-extensible shape locked in §3.6 (role / source_type / source_id / bound_by / explanation). Chosen because a string cannot express the optimize case (pushed by objective, halted by binding limit). Locked.
+
+---
+
+## 10. OPEN QUESTIONS (next things to pressure-test)
+
+- How the claims layer composes when 3+ interfaces interact (pairwise vs global feasibility check).
+- Minimal viable 3D viewer choice for the wrapper (embedded STEP/STL viewer vs three.js).
+- Schema representation for assemblies (multiple parts + their mating interfaces) — deferred past the single-bracket demo.

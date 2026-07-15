@@ -1,0 +1,31 @@
+feature_id,kind,nominal,axis,status,r1,r2,r3,r4,r5,r6,r7,r8,notes
+wall_0.5,wall,0.5,,,,,,,,,,,wall wedge; status pass if solid/no gaps
+wall_1.0,wall,1.0,,,,,,,,,,,wall wedge; status pass if solid/no gaps
+wall_1.5,wall,1.5,,,,,,,,,,,wall wedge; status pass if solid/no gaps
+wall_2.0,wall,2.0,,,,,,,,,,,wall wedge; status pass if solid/no gaps
+wall_2.5,wall,2.5,,,,,,,,,,,wall wedge; status pass if solid/no gaps
+wall_3.0,wall,3.0,,,,,,,,,,,wall wedge; status pass if solid/no gaps
+bore_1,bore,,vertical,,,,,,,,,,ENTER nominal dia from rig label; censored_small if open but caliper won't fit
+bore_2,bore,,vertical,,,,,,,,,,ENTER nominal dia from rig label; censored_small if open but caliper won't fit
+bore_3,bore,,vertical,,,,,,,,,,ENTER nominal dia from rig label; censored_small if open but caliper won't fit
+bore_4,bore,,vertical,,,,,,,,,,ENTER nominal dia from rig label; censored_small if open but caliper won't fit
+bore_5,bore,,vertical,,,,,,,,,,ENTER nominal dia from rig label; censored_small if open but caliper won't fit
+bore_6,bore,,vertical,,,,,,,,,,ENTER nominal dia from rig label; censored_small if open but caliper won't fit
+bore_7,bore,,vertical,,,,,,,,,,ENTER nominal dia from rig label; censored_small if open but caliper won't fit
+bore_8,bore,,vertical,,,,,,,,,,ENTER nominal dia from rig label; censored_small if open but caliper won't fit
+overhang_1,overhang,,,,,,,,,,,,ENTER angle-from-vertical (deg); pass if no droop/curl beyond your threshold
+overhang_2,overhang,,,,,,,,,,,,ENTER angle-from-vertical (deg); pass if no droop/curl beyond your threshold
+overhang_3,overhang,,,,,,,,,,,,ENTER angle-from-vertical (deg); pass if no droop/curl beyond your threshold
+overhang_4,overhang,,,,,,,,,,,,ENTER angle-from-vertical (deg); pass if no droop/curl beyond your threshold
+overhang_5,overhang,,,,,,,,,,,,ENTER angle-from-vertical (deg); pass if no droop/curl beyond your threshold
+overhang_6,overhang,,,,,,,,,,,,ENTER angle-from-vertical (deg); pass if no droop/curl beyond your threshold
+overhang_7,overhang,,,,,,,,,,,,ENTER angle-from-vertical (deg); pass if no droop/curl beyond your threshold
+overhang_8,overhang,,,,,,,,,,,,ENTER angle-from-vertical (deg); pass if no droop/curl beyond your threshold
+bridge_1,bridge,,,,,,,,,,,,ENTER span (mm); pass if no sag beyond threshold
+bridge_2,bridge,,,,,,,,,,,,ENTER span (mm); pass if no sag beyond threshold
+bridge_3,bridge,,,,,,,,,,,,ENTER span (mm); pass if no sag beyond threshold
+bridge_4,bridge,,,,,,,,,,,,ENTER span (mm); pass if no sag beyond threshold
+bridge_5,bridge,,,,,,,,,,,,ENTER span (mm); pass if no sag beyond threshold
+bridge_6,bridge,,,,,,,,,,,,ENTER span (mm); pass if no sag beyond threshold
+bridge_7,bridge,,,,,,,,,,,,ENTER span (mm); pass if no sag beyond threshold
+bridge_8,bridge,,,,,,,,,,,,ENTER span (mm); pass if no sag beyond threshold

@@ -1,0 +1,46 @@
+# BIBLE UPDATE — paste into PROJECT BIBLE  (session 2026-06-09)
+
+> Merge instructions: drop block **A** at the TOP of §8 STATUS LOG (newest first);
+> add the three bullets in block **B** to §9 DECISION LOG; replace the matching
+> §10 bullets with block **C**. Nothing else in the bible changes.
+> HONESTY NOTE baked in: nothing this session was machine-validated and no live
+> file was edited — the entries say so plainly. Do not let a future chat read
+> this as "done on the machine."
+
+---
+
+## BLOCK A — paste at the top of §8 STATUS LOG
+
+- **[2026-06-09] Between-days session — Day-10 runbook authored, # VERIFY debt decided, two standalone reference modules built. NOTHING MACHINE-VALIDATED; NO LIVE FILE EDITED.** A deliberate "make safe progress while the user could not access/verify the machine" session. Everything below is in the safe lane: pure, self-contained, container-verified, needs no kernel/key, and touches NONE of `rules`/`claims`/`pipeline`/`app`. Three carried items advanced:
+
+  **1. Day 10 — runbook AUTHORED, NOT rehearsed (win NOT met).** `DEMO_RUNBOOK.md`: pre-flight test battery, scenario-by-scenario script with the locked expected numbers, failure-recovery playbook, anticipated-objections/Q&A (incl. the §9a KBE-honesty framing), the 5× rehearsal log table, a one-page cheat card. KEY REFRAME: Day 10's rehearsal is *also* the first machine-exercise of Day-9 code — scenario ④, the English geometric conflict, the banana, and `claims.py`/`test_day9` in pre-flight are tagged **〔D9〕** in the runbook. So the still-open Day-9 gate gets substantially validated as a side-effect of the Day-10 5× run; a 〔D9〕 step that fails is a Day-9 bug, not a Day-10 one. Day-10 WIN = run end-to-end 5× on the user Windows machine (NOT done).
+
+  **2. # VERIFY numbers DECIDED, NOT yet applied to `rules.py`.** Lock: PLA yield **40 MPa** (was recorded 50; derated ~20% from the ~50 MPa best-case *in-plane* FDM strength to acknowledge anisotropy / weak-axis interlayer bending — the honest, conservative call; walls only thicken; chosen mid-range, not at an extreme), aluminium **270 MPa** (unchanged; 6061-T6 ≈ 276), design loads **40/100/200 N** (representative transverse SERVICE loads incl. a dynamic/reaction allowance — NOT motor self-weight, which is single-digit N for NEMA17/23; **relabel in-code on apply**). Verified by `calibrate_stress.py`: light-load stays on the manufacturing FLOOR for both demo materials, so ALL locked light-load geometry is BYTE-IDENTICAL (3.0/1.0 walls, vols 9749.2/6262.1, the whole NEMA23→NEMA17 recompute cascade, and the 2.11 alu hero number). The ONLY thing that moves is scenario ②'s optimize wall: NEMA17/PLA **heavy 4.90→5.48**, **moderate 3.46→3.87** — update `DEMO_RUNBOOK.md` §5 narration on apply. Not in `rules.py` yet (no file in this session); apply is a two-line edit next session.
+
+  **3. Two standalone verified REFERENCE modules (NOT wired into the system).** `calibrate_stress.py` — re-implements the documented cantilever (σ = 6WL/bt²) from scratch, reproduces every locked wall as a self-test (3.46/4.90/2.11 + the 3.0/1.0 floors), and sweeps PLA-yield candidates; it is the basis-of-record for the # VERIFY decision AND a permanent regression guard (run it anytime — if it stops reproducing locked walls, something drifted). `bolt_mechanics.py` — first-order overturning-moment + bolt tension/shear model for the §10-promoted "derive wall-bolt spacing" candidate; self-tests are hand-checked statics. Both are PURE (import nothing project-side), fully runnable with no kernel/key, and are reference/decision tools, NOT pipeline stages.
+
+  CARRIED / STILL OPEN: Day-9 machine validation (unchanged — will largely fall out of the Day-10 rehearsal); Day-10 5× rehearsal (not done); apply # VERIFY to `rules.py`; the cheap proven-logic ports below (not yet integrated). NEXT — each is now a one-pass diff once the named file is pasted: **(a)** `rules.py` — the # VERIFY two-line edit + a loud-failing "light stays on the floor" self-test assertion (proven by `calibrate_stress.py`); **(b)** `validate.py` + `rules.py` — a bolt-tension *utilization* check with teeth (fails an under-strength fastener choice; proven by `bolt_mechanics.py`); **(c)** `pipeline.py` — the `rehearse.py` NO-AI smoke harness. THEN the actual Day-10 5× rehearsal, which closes Day 10 and most of Day 9 at once.
+
+---
+
+## BLOCK B — add these three bullets to §9 DECISION LOG
+
+- **# VERIFY numbers locked → PLA 40 / aluminium 270 MPa, design loads 40/100/200 N (2026-06-09).** SUPERSEDES the Day-8 recorded PLA 50. Rationale: 50 MPa is best-case *in-plane* FDM strength; a printed bracket bends across weaker interlayer bonds, so the honest design yield is derated ~20% → 40 (conservative — walls only thicken; mid-range, not extreme). Aluminium 270 = 6061-T6 (~276), kept. Loads are representative service loads carrying a dynamic/reaction allowance, **not** motor weight (bare NEMA17/23 ≈ 3/10 N) — label so in-code. `calibrate_stress.py` confirms light-load stays on the floor in both demo materials ⇒ all locked light-load geometry unchanged; only scenario ②'s optimize wall moves (heavy 4.90→5.48, moderate 3.46→3.87). The numbers remain the ENGINEER's to own — a defensible lock, not an immutable truth. Locked (pending the trivial `rules.py` apply + the runbook narration update).
+
+- **Wall-bolt spacing STAYS a stated fact — now PROVEN correct at demo scale, not merely deferred (2026-06-09).** `bolt_mechanics.py` shows the strength-required spacing at every demo load is 0.3–2.4 mm versus a ~12 mm geometric (head-clearance / 3×nominal) minimum; strength only begins to govern above ~1000 N (≈5× the heavy case; crossover NEMA23 ~1004 N, NEMA17 ~1568 N). So the §10-promoted "derive spacing from the overturning moment" must NOT be adopted at demo scale — it would derive an unbuildable sub-3 mm spacing. The honest derivation is `governing = max(geometric_min, strength_min)`, and geometry wins. This UPGRADES the earlier "keep it stated (deferred)" to "keep it stated (proven correct here)". The derive path matters only in a future heavy / weak-fastener regime, for which the verified crossover math now exists. Worth porting from this module (cheap, non-geometry-moving): the bolt-tension *utilization* as a trace diagnostic + a validator check that fails an under-strength fastener. Locked.
+
+- **Standalone verified reference modules are the SANCTIONED way to make progress while the machine is unavailable (2026-06-09).** `calibrate_stress.py` and `bolt_mechanics.py` set the pattern: pure, import-nothing, container-runnable, self-testing modules that re-derive from documented physics, produce a decision/finding, and become a cheap deliberate PORT later — never speculative edits to unseen live files (`rules`/`claims`/`pipeline`/`app`), which would risk costly reconciliation against guessed signatures (the §6 "re-architecting after N lines is the costliest mistake"). The pure-physics pre-build well is now substantially drained; remaining roadmap work needs the actual files and should be done as proven-logic ports. Locked as the working method for verify-blocked sessions.
+
+---
+
+## BLOCK C — replace the matching bullets in §10 OPEN QUESTIONS
+
+- **Structural derivation of wall-bolt spacing — RESOLVED for demo scale (was PROMOTED).** `bolt_mechanics.py` (2026-06-09) settles it: at demo loads spacing is GEOMETRY-driven (strength-min 0.3–2.4 mm ≪ ~12 mm geometric min; strength governs only above ~1000 N). Decision: keep spacing STATED for the demo; do NOT promote to optimized. The derive-from-moment path is real but only fires in a heavy/weak-fastener regime; the verified math is on the shelf in `bolt_mechanics.py` if such a scenario ever appears. The cheap, non-geometry-moving residue worth adopting is the bolt-tension utilization diagnostic + an under-strength-fastener validator check.
+
+- **Topology selection as a `driven_by` consequence (STILL OPEN, thesis-aligned).** Unchanged. Let load choose the form — flat plate (light) / L (moderate) / L+gusset (heavy). Note: the *selection* rule is a trivial threshold, but each topology is its own build123d construction + validation + stress model (M·c/I is clean for the L, non-trivial for a gusset). This needs the kernel and the actual builder/validator files — it is NOT a safe blind pre-build; do it as a verified, machine-gated build, not a reference module. Strong second-scenario candidate once the demo is locked.
+
+- **(carry unchanged) The §3.4 claims layer + §3.7 conflict report are BUILT (Day 9) but NOT yet machine-validated** — STILL OPEN within it: 3+ interface claim composition (pairwise vs global), and depth (Y) claims for a non-square footprint / stated depth envelope. These need `claims.py` in hand and should be proven-logic ports, not blind edits.
+
+- **(carry unchanged) Categorical consequences vs the float-only keystone (RECURRING).** `bolt_count`, `ribs`, `draft_required`, `bolt_size` still outside §3.6. Decide before a non-4-bolt standard or a ribbed topology enters. Needs `provenance.py`/`validate.py` in hand.
+
+- **(carry unchanged) Stated `fit_class` has no field in the AI `Spec` schema yet.** Same family as `spacing_mm`/`envelope`; copy the `envelope` template into `ai_spec.py` when a scenario states a fit. Cheap, deferred, needs the file.

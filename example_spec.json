@@ -1,0 +1,24 @@
+{
+  "requirements": {
+    "load_case": "light",
+    "safety_factor": 2.0
+  },
+  "interfaces": [
+    {
+      "id": "motor_face",
+      "standard": "NEMA17",
+      "hardness": "fixed"
+    },
+    {
+      "id": "wall_face",
+      "fastener": "M4",
+      "count": 2,
+      "spacing_mm": 30,
+      "hardness": "required"
+    }
+  ],
+  "process": {
+    "method": "FDM",
+    "material": "PLA"
+  }
+}

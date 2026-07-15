@@ -1,0 +1,223 @@
+"""
+catalog_pipeline.py  --  THE FAMILY-AWARE ORCHESTRATOR  (catalog ingestion,
+2026-07-14 build).
+
+pipeline.py's `run_spec` is locked to ONE family (it imports day3_bracket
+directly) and is Layer 1 / machine-gated -- "do NOT blind-edit" per
+CODEBASE_MAP.md. Rather than edit it, this is a NEW, parallel orchestrator
+that does the analogous job across ANY family in registry.REGISTRY, reusing
+pipeline.py's own PURE shapers (`_driven_by`, `diff_traces`) so the envelope
+shape and the diff semantics stay byte-identical to the ones already proven
+-- not reinvented. The bracket family, run through here, produces the SAME
+kind of envelope pipeline.run_spec would.
+
+THE EDIT-DELTA LOOP (design brief §3): a base spec from the catalog, plus a
+delta (a set of {path: new_value} edits, from typed English via edit_intent.py
+or from a dropdown UI via registry.EditableField), recompiles to a new spec,
+which resolves/builds/diffs exactly like the Day-7 recompute -- no AI in this
+loop, same "the reason changes, geometry follows deterministically" guarantee
+`pipeline.run_spec` already carries.
+
+CONFORMANCE VALIDATION (design brief §4): NOT YET BUILT for the fastener/plate
+families -- only the bracket family gets a real validate.validate() check
+here (reusing the existing, machine-gated validator unchanged). The other two
+families report `validation: {"verdict": "NOT_MODELLED", ...}` honestly rather
+than a fabricated pass. Repointing validate.py to genuine cross-family
+conformance checks is future work, named explicitly so it isn't silently
+skipped.
+
+OWNERSHIP: sole home of `run_family_spec`, `apply_delta`, `edit_and_recompute`
+(per CODEBASE_MAP.md).
+"""
+
+from __future__ import annotations
+
+import os
+import uuid
+
+import registry
+from day3_bracket import export_and_validate
+from pipeline import _driven_by, diff_traces, _refused, _errored
+
+OUTDIR = "outputs"
+
+
+# ---------------------------------------------------------------------------
+# apply_delta: a base spec + {path: value} edits -> a new spec. Pure -- no
+# kernel, no AI. Unknown paths / out-of-range indices fail LOUDLY (registry's
+# get_path/set_path already refuse rather than silently no-op).
+# ---------------------------------------------------------------------------
+def apply_delta(spec: dict, delta: dict) -> dict:
+    new_spec = spec
+    for path, value in delta.items():
+        new_spec = registry.set_path(new_spec, path, value)
+    return new_spec
+
+
+def _validate_bracket(part, spec):
+    from validate import validate
+    return validate(part, spec)
+
+
+def run_family_spec(family: str, spec: dict) -> dict:
+    """spec (a family's reason shape) -> the same ok/refused/error envelope
+    shape pipeline.run_spec produces, generalised across any registered
+    family. Never raises for an expected outcome."""
+    template = registry.get(family)
+
+    res = template.resolve_fn(spec)
+    if not res.ok():
+        return _refused(
+            "the spec names reasons this system can't honour or won't invent",
+            res.unresolved, spec)
+
+    stem = f"{template.stem_prefix}_{uuid.uuid4().hex[:8]}"
+    try:
+        part, values, _layout = template.build_fn(spec)
+    except Exception as e:
+        if type(e).__name__ == template.refused_exc.__name__:
+            return _refused(str(e), res.unresolved, spec)
+        return _errored(f"the build failed unexpectedly: {e}", spec)
+
+    try:
+        info = export_and_validate(part, stem, outdir=OUTDIR)
+    except Exception as e:
+        return _errored(f"export/round-trip check failed: {e}", spec)
+
+    from build123d import export_gltf
+    glb_path = os.path.join(OUTDIR, stem + ".glb")
+    ok = export_gltf(part, glb_path, binary=True)
+    glb_path = glb_path if ok else None
+
+    if family == "bracket":
+        report = _validate_bracket(part, spec)
+        validation, validation_passed = report.to_dict(), report.all_passed()
+    else:
+        # Conformance validation (design brief §4) is not yet built for this
+        # family -- say so honestly rather than fabricate a pass.
+        validation = {"verdict": "NOT_MODELLED",
+                     "note": f"independent conformance validation for the "
+                             f"{family!r} family is future work (design brief "
+                             "§4); this build's geometry is unchecked beyond "
+                             "the STEP round-trip + one-solid/positive-volume "
+                             "guarantee export_and_validate already gives."}
+        validation_passed = None
+
+    return {
+        "status": "ok",
+        "family": family,
+        "spec": spec,
+        "stl_path": info["stl"],
+        "glb_path": glb_path,
+        "step_path": info["step"],
+        "volume_mm3": info["volume_mm3"],
+        "bbox_mm": list(info["bbox_mm"]),
+        "validation": validation,
+        "validation_passed": validation_passed,
+        "driven_by": _driven_by(values),
+    }
+
+
+def edit_and_recompute(family: str, base_spec: dict, delta: dict) -> dict:
+    """The full edit loop: apply the delta, recompute, and diff against the
+    base spec's own reasons -- the "you changed X; here's what else moved,
+    and what didn't, and why" result the design brief names as the killer
+    feature. Both the base and edited envelopes are real builds (this is the
+    actual recompute, not a preview)."""
+    new_spec = apply_delta(base_spec, delta)
+    before = run_family_spec(family, base_spec)
+    after = run_family_spec(family, new_spec)
+    diff = None
+    if before["status"] == "ok" and after["status"] == "ok":
+        diff = diff_traces(before["driven_by"], after["driven_by"])
+    return {"family": family, "delta": delta, "before": before, "after": after, "diff": diff}
+
+
+# ===========================================================================
+# Self-tests -- run directly:  py -3.12 catalog_pipeline.py
+# ===========================================================================
+if __name__ == "__main__":
+    from catalog import sku_to_spec
+
+    # --- bracket family: a real build + real validate.py check ---------------
+    b_spec = sku_to_spec("BRKT-NEMA17")
+    b_env = run_family_spec("bracket", b_spec)
+    assert b_env["status"] == "ok"
+    assert b_env["validation_passed"] is True
+    assert b_env["volume_mm3"] > 0
+    assert os.path.exists(b_env["step_path"])
+
+    # --- fastener family: a real build; validation honestly NOT_MODELLED -----
+    f_spec = sku_to_spec("SHCS-M4x16")
+    f_env = run_family_spec("fastener", f_spec)
+    assert f_env["status"] == "ok"
+    assert f_env["validation"]["verdict"] == "NOT_MODELLED"
+    assert f_env["validation_passed"] is None
+    assert os.path.exists(f_env["step_path"])
+
+    # --- plate family: a real build ------------------------------------------
+    p_spec = sku_to_spec("PLATE-VESA75")
+    p_env = run_family_spec("plate", p_spec)
+    assert p_env["status"] == "ok"
+    assert os.path.exists(p_env["step_path"])
+
+    # --- hex_nut family: a real build (proves the hex-prism path end to end) -
+    n_spec = sku_to_spec("NUT-M5")
+    n_env = run_family_spec("hex_nut", n_spec)
+    assert n_env["status"] == "ok"
+    assert n_env["validation"]["verdict"] == "NOT_MODELLED"
+    assert os.path.exists(n_env["step_path"])
+
+    # --- shaft_collar family: a real build ------------------------------------
+    c_spec = sku_to_spec("COLLAR-BORE10")
+    c_env = run_family_spec("shaft_collar", c_spec)
+    assert c_env["status"] == "ok"
+    assert os.path.exists(c_env["step_path"])
+
+    # --- REFUSAL: an unknown reason refuses cleanly, no crash, no build -------
+    bad_spec = {"thread": {"designation": "M9"}, "length_mm": 10.0}
+    bad_env = run_family_spec("fastener", bad_spec)
+    assert bad_env["status"] == "refused"
+    assert ("thread_designation", "M9") in [tuple(u) for u in bad_env["unresolved"]]
+
+    # --- THE EDIT-DELTA LOOP: M4x16 -> M5x16, with a real provenance diff -----
+    result = edit_and_recompute("fastener", f_spec, {"thread.designation": "M5"})
+    assert result["before"]["status"] == "ok" and result["after"]["status"] == "ok"
+    diff = result["diff"]
+    changed_names = {c["name"] for c in diff["changed"]}
+    assert "head_dia_mm" in changed_names and "head_height_mm" in changed_names
+    hd = next(c for c in diff["changed"] if c["name"] == "head_dia_mm")
+    assert hd["old_value"] == 7.0 and hd["new_value"] == 8.5
+    assert hd["new"]["source_id"] == "DIN912_M5"
+    # what DIDN'T change is reported as HELD, not silently dropped
+    held_names = {h["name"] for h in diff["held"]}
+    assert "length_mm" in held_names, "length was untouched by the thread edit -- must be HELD"
+    # the built geometry genuinely differs
+    assert result["before"]["volume_mm3"] != result["after"]["volume_mm3"]
+
+    # --- a bracket edit-delta: NEMA17 -> NEMA23, wall face held constant ------
+    br = edit_and_recompute("bracket", b_spec, {"interfaces.0.standard": "NEMA23"})
+    assert br["before"]["status"] == "ok" and br["after"]["status"] == "ok"
+    bdiff = br["diff"]
+    bchanged = {c["name"] for c in bdiff["changed"]}
+    assert "motor_face.hole_spacing_mm" in bchanged
+    bheld = {h["name"] for h in bdiff["held"]}
+    assert "wall_face.clearance_dia_mm" in bheld       # the wall face never moved
+
+    # --- an edit that leads to a refusal is reported, not crashed through -----
+    ref = edit_and_recompute("fastener", f_spec, {"thread.designation": "M9"})
+    assert ref["after"]["status"] == "refused" and ref["diff"] is None
+
+    # --- a shaft_collar edit-delta: BORE8 -> BORE10, real geometry change -----
+    collar8_spec = sku_to_spec("COLLAR-BORE8")
+    cr = edit_and_recompute("shaft_collar", collar8_spec, {"bore.designation": "BORE10"})
+    assert cr["before"]["status"] == "ok" and cr["after"]["status"] == "ok"
+    cchanged = {c["name"] for c in cr["diff"]["changed"]}
+    assert "bore_mm" in cchanged and "outer_dia_mm" in cchanged
+    assert cr["before"]["volume_mm3"] != cr["after"]["volume_mm3"]
+
+    print("catalog_pipeline.py self-tests passed (all 5 families build for "
+          "real, including the hex-prism and annulus geometry paths; "
+          "refusals are clean; the edit-delta loop recomputes and diffs "
+          "correctly, with an honest NOT_MODELLED validation label on "
+          "families that don't have conformance checking yet).")

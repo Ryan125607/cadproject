@@ -80,6 +80,20 @@ OWNERSHIP = {
     "resolve_bearing_housing": {"bearing_housing_family.py"},
     "build_bearing_housing":   {"bearing_housing_family.py"},
     "check_bearing_housing_conformance": {"bearing_housing_family.py"},
+    # spike A (2026-07-26): the stiffness-bound cantilever member and the two
+    # new engine pieces it uses. beam_deflection.py is a DECLARED, independent
+    # model owner ("a stiffness model") alongside rules.py's stress model and
+    # bearing_housing's hoop model -- different physics (deflection, not stress),
+    # not a duplicate; constraints.py owns the binding-constraint reconciler;
+    # strut_family.py owns the family surface. See CODEBASE_MAP.md Layer 5 / the
+    # constraint-spine note.
+    "cantilever_tip_deflection_mm":     {"beam_deflection.py"},
+    "min_thickness_for_deflection_mm":  {"beam_deflection.py"},
+    "max_reach_for_deflection_mm":      {"beam_deflection.py"},
+    "reconcile_thickness":              {"constraints.py"},
+    "resolve_strut":                    {"strut_family.py"},
+    "build_strut":                      {"strut_family.py"},
+    "check_strut_conformance":          {"strut_family.py"},
     "sku_to_spec":          {"catalog.py"},
     "sku_info":             {"catalog.py"},
     "list_skus":            {"catalog.py"},

@@ -72,12 +72,20 @@ PROCESS_MATERIAL = {
         # FDM is anisotropic and inter-layer adhesion is the weak direction, so
         # this is intentionally conservative. # VERIFY -- yours to lock.
         "yield_mpa": 50.0,            # VERIFY (bulk PLA tensile yield ~50-60; FDM knocks this down)
+        # Young's modulus (elastic) -- the STIFFNESS input for the deflection
+        # model (beam_deflection.py, 2026-07-26), as distinct from yield_mpa
+        # (the STRENGTH input for the cantilever stress model above). Same
+        # conservative logic as yield: an EFFECTIVE modulus for the part as
+        # made, not a datasheet bulk number -- FDM is anisotropic and
+        # inter-layer stiffness is lower than bulk. # VERIFY -- yours to lock.
+        "modulus_mpa": 3000.0,        # VERIFY (bulk PLA ~3.0-3.5 GPa; FDM lower)
     },
     ("CNC", "aluminium"): {           # VERIFY
         "min_wall_mm": 1.0,
         "draft_required": False,
         "min_fillet_mm": 0.5,
         "yield_mpa": 270.0,           # VERIFY (6061-T6 ~270 MPa; wrought, near-isotropic)
+        "modulus_mpa": 69000.0,       # VERIFY (6061-T6 ~68-69 GPa; near-isotropic)
     },
     ("CNC", "steel"): {                # VERIFY -- added 2026-07-14, on request
         # "any steel" was left to this layer's judgment (not the AI's -- the
@@ -90,6 +98,7 @@ PROCESS_MATERIAL = {
         "draft_required": False,
         "min_fillet_mm": 0.5,
         "yield_mpa": 370.0,           # VERIFY (1018 cold-rolled, ~54,000psi/370MPa)
+        "modulus_mpa": 200000.0,      # VERIFY (1018 mild steel ~200-205 GPa)
     },
 }
 

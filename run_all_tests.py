@@ -73,6 +73,15 @@ CATALOG = [
                                                # present, unlike part_model/catalog below.
     ("catalog",      ["catalog.py"]),         # the catalog dimension adapter (kernel-free)
 ]
+# The reasoning spine added in spike A (2026-07-26): the stiffness model and the
+# binding-constraint reconciler. Both are PURE (stdlib only, no kernel), so they
+# belong in this container-safe gate. strut_family.py is NOT here -- it builds
+# real geometry, so it follows the SAME purity rule as plate_family / day3_bracket
+# and closes on the user machine directly (`py -3.12 strut_family.py`).
+CONSTRAINT_SPINE = [
+    ("beam_deflection", ["beam_deflection.py"]),   # the stiffness (deflection) model
+    ("constraints",     ["constraints.py"]),       # the binding-constraint reconciler
+]
 
 
 def _run(label, argv, verbose):
@@ -96,12 +105,13 @@ def main(argv=None):
     for group_name, group in (("trusted core", CORE),
                               ("day gates", DAY_TESTS),
                               ("productization layer", PRODUCT),
-                              ("catalog ingestion", CATALOG)):
+                              ("catalog ingestion", CATALOG),
+                              ("constraint spine (spike A)", CONSTRAINT_SPINE)):
         print(f"\n=== {group_name} ===")
         for label, args in group:
             all_ok &= _run(label, args, verbose)
 
-    total = len(CORE) + len(DAY_TESTS) + len(PRODUCT) + len(CATALOG)
+    total = len(CORE) + len(DAY_TESTS) + len(PRODUCT) + len(CATALOG) + len(CONSTRAINT_SPINE)
     print(f"\n{'ALL GREEN' if all_ok else 'RED — see failures above'}  "
           f"({total} targets)")
     return 0 if all_ok else 1

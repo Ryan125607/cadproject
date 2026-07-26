@@ -94,6 +94,12 @@ OWNERSHIP = {
     "resolve_strut":                    {"strut_family.py"},
     "build_strut":                      {"strut_family.py"},
     "check_strut_conformance":          {"strut_family.py"},
+    # FEA-in-the-loop stiffness validator (increment following spike A,
+    # 2026-07-26): fea_deflection.py is a DECLARED, independent model owner
+    # (a validated 3D FEA counterpart to beam_deflection.py's closed-form
+    # model, the calibrate_stress.py <-> rules.py verification-copy pattern)
+    # -- not a duplicate. See CODEBASE_MAP.md Layer 2.
+    "fea_tip_deflection_mm":            {"fea_deflection.py"},
     "sku_to_spec":          {"catalog.py"},
     "sku_info":             {"catalog.py"},
     "list_skus":            {"catalog.py"},

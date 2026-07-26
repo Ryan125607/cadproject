@@ -11,3 +11,26 @@
 # scipy, etc.) automatically -- pinning build123d pins the thing that matters.
 
 build123d==0.10.0
+
+# FEA-in-the-loop stiffness validator (fea_deflection.py, spike A follow-on,
+# 2026-07-26). scikit-fem is the pure numpy/scipy linear-elastic solver;
+# meshio is the mesh-format adapter; gmsh meshes the actual built solid
+# (STEP -> first-order tets). Verified installing cleanly with prebuilt
+# 3.12 wheels on Windows (2026-07-26): scikit-fem 12.0.2 / meshio 5.3.5 /
+# gmsh 4.15.2. No compiler, no extra system packages needed on THIS platform.
+scikit-fem
+meshio
+gmsh
+
+# SECOND ENVIRONMENT TRAP -- Linux/CI only, DORMANT today (this repo has no
+# CI config; not hit or "solved" here, just documented ahead of time).
+# On Linux, the gmsh wheel needs a chain of X11/OpenGL system libraries pip
+# does not install (present on most dev desktops, typically absent on a
+# clean headless/CI box):
+#     libglu1-mesa libxft2 libxrender1 libxcursor1 libxinerama1
+#     libfontconfig1 libxext6 libx11-6 libgomp1
+# On Windows the gmsh wheel is self-contained -- confirmed 2026-07-26,
+# `import gmsh; gmsh.initialize()` succeeded with no external libraries.
+# scikit-fem / meshio are pure numpy/scipy and carry no such trap on any
+# platform. If a future Linux/CI target can't satisfy the bundle above, the
+# fallback is the hole-free box idealization (Plan B, see fea_deflection.py).

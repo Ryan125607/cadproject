@@ -64,11 +64,22 @@ real duty cycle). SLENDERNESS_MAX_T_OVER_L is a first-order rule of thumb, # VER
 
 CURRENT SCOPE, stated honestly (spike A): transverse tip point load only (no
 distributed or axial load, no buckling check); a single rectangular section (no
-taper, no ribs); the deflection model is first-order Euler-Bernoulli, honest for
-a slender member (L/t >~ 10) and NOT FEA -- FEA-in-the-loop is the declared next
-increment and will CHECK this sizing on the real mesh, not replace it. The
-conformance stiffness check below is therefore analytic-on-the-measured-section
-today; it becomes FEA-on-the-mesh in the next increment with no interface change.
+taper, no ribs); SIZING stays the first-order closed-form Euler-Bernoulli model
+(`beam_deflection.py`, via `constraints.py`'s reconciler) -- honest for a
+slender member (L/t >~ 10), unchanged by the FEA increment below (FEA enters
+at conformance, never at sizing; see that increment's build spec section 1).
+
+FEA-IN-THE-LOOP (increment following spike A, 2026-07-26): the stiffness
+CONFORMANCE check is now FEA-backed (`fea_deflection.fea_tip_deflection_mm`,
+a validated 3D linear-elastic solve on a box idealization of the as-built
+section) -- the AUTHORITATIVE pass/fail, checking this sizing on a numerical
+model rather than replacing it. The closed-form analytic deflection is kept
+and reported alongside as a cross-check, expected to agree with FEA within a
+stated tolerance ONLY because this family's section is a plain prismatic bar
+today -- see `fea_deflection.py`'s module docstring for the full honest
+ceiling (linear-elastic/small-deformation only, ideal clamped root, etc.) and
+its own cross-check caveat (this agreement is a prismatic-bar-only property,
+not something a future taper/fillet/rib should be expected to preserve).
 """
 
 from __future__ import annotations
@@ -87,6 +98,7 @@ from constraints import (
     manufacturing_floor, bending_strength, tip_stiffness,
     reconcile_thickness, Sized, Infeasible,
 )
+from fea_deflection import fea_tip_deflection_mm
 
 # The deepest section (as a fraction of reach) still considered a slender
 # "reaching member" rather than a stubby block. If stiffness demands a section
@@ -383,8 +395,10 @@ def _expected_strut(values):
 
 def check_strut_conformance(part, spec):
     """(part, spec) -> validate.Report. Geometry conformance (bbox / volume /
-    root holes) PLUS stiffness conformance (the AS-BUILT section must actually
-    hold the tip deflection its reasons promised)."""
+    root holes) PLUS stiffness conformance -- FEA-BACKED (the AS-BUILT section,
+    meshed as a box idealization and solved by 3D linear-elastic FEA, must
+    actually hold the tip deflection its reasons promised), with the closed-
+    form analytic estimate kept and reported alongside as a cross-check."""
     from validate import Report, _material_at, _ring_all_material
 
     rep = Report()
@@ -430,26 +444,41 @@ def check_strut_conformance(part, spec):
         rep.add(f"root bolt hole {i}/4", passed,
                 f"NEMA pattern @ ({hx:.1f},{hy:.1f}) dia {2*hr:.2f}mm", why)
 
-    # (c) STIFFNESS CONFORMANCE -- the check no other family has. Measure the
-    # section actually built (width, thickness from the solid's own bounding
-    # box) and confirm the first-order tip deflection under the design load is
-    # within the stated allowance. This is what catches an under-stiff part --
-    # e.g. a builder that shipped the manufacturing floor when stiffness
-    # demanded more. Analytic-on-the-measured-section today; becomes
-    # FEA-on-the-mesh in the next increment with no change to this check's role.
+    # (c) STIFFNESS CONFORMANCE -- the check no other family has, and as of
+    # this increment FEA-BACKED. Measure the section actually built (width,
+    # thickness from the solid's own bounding box); the AUTHORITATIVE pass/
+    # fail is a validated 3D linear-elastic FEA solve on a box idealization of
+    # that section (`fea_deflection.fea_tip_deflection_mm`), catching an
+    # under-stiff part (e.g. a builder that shipped the manufacturing floor
+    # when stiffness demanded more) on a strictly stronger, geometry-aware
+    # model than the closed form alone. The closed-form analytic estimate is
+    # kept and reported alongside as a cross-check -- expected to agree with
+    # FEA within a stated tolerance ONLY because this family's section is a
+    # plain prismatic bar (see fea_deflection.py's cross-check caveat: a
+    # future non-prismatic section should NOT be expected to preserve this
+    # agreement, and FEA -- never the analytic estimate -- stays the pass/fail
+    # authority regardless).
     if E["delta_max"] is not None and E["load_N"] is not None:
         proc = spec.get("process", {})
         pm = PROCESS_MATERIAL.get((proc.get("method"), proc.get("material")))
         E_mod = pm.get("modulus_mpa") if pm else None
-        if E_mod:
+        nu = pm.get("poisson_ratio") if pm else None
+        if E_mod and nu:
             b_built, t_built = bb.size.Y, bb.size.Z   # the section as MADE
-            delta = cantilever_tip_deflection_mm(E["load_N"], E["reach"], b_built, t_built, E_mod)
-            stiff_ok = delta <= E["delta_max"] + 1e-6
+            analytic_delta = cantilever_tip_deflection_mm(
+                E["load_N"], E["reach"], b_built, t_built, E_mod)
+            fea_delta = fea_tip_deflection_mm(
+                E["load_N"], E["reach"], b_built, t_built, E_mod, nu, refine=2)
+            stiff_ok = fea_delta <= E["delta_max"] + 1e-6
+            cross_check_pct = abs(fea_delta - analytic_delta) / analytic_delta
             rep.add("stiffness (tip deflection within allowance)", stiff_ok,
                     f"as-built section must hold tip deflection <= {E['delta_max']:g}mm "
-                    f"under ~{E['load_N']:.0f}N at {E['reach']:.0f}mm reach",
-                    f"as-built {b_built:.2f}x{t_built:.2f}mm section deflects "
-                    f"~{delta:.3f}mm (limit {E['delta_max']:g}mm)")
+                    f"under ~{E['load_N']:.0f}N at {E['reach']:.0f}mm reach "
+                    "(FEA-backed, authoritative)",
+                    f"as-built {b_built:.2f}x{t_built:.2f}mm section: FEA deflects "
+                    f"~{fea_delta:.3f}mm (limit {E['delta_max']:g}mm); analytic "
+                    f"cross-check ~{analytic_delta:.3f}mm ({cross_check_pct:.1%} apart, "
+                    "prismatic-bar-only comparison)")
 
     return rep
 
@@ -484,10 +513,28 @@ if __name__ == "__main__":
     b_sane = max(res.values["footprint_mm"].value,
                  res.values["hole_spacing_mm"].value + 2 * res.values["edge_margin_mm"].value)
     E_pla = PROCESS_MATERIAL[("FDM", "PLA")]["modulus_mpa"]
+    nu_pla = PROCESS_MATERIAL[("FDM", "PLA")]["poisson_ratio"]
     floor_delta = cantilever_tip_deflection_mm(40.0, 40.0, b_sane, 3.0, E_pla)
     built_delta = cantilever_tip_deflection_mm(40.0, 40.0, b_sane, tv.value, E_pla)
     assert floor_delta > 1.0, floor_delta       # the floor part would sag
     assert built_delta <= 1.0 + 1e-6, built_delta  # the reasoned part does not
+
+    # ---- FEA INDEPENDENTLY CONFIRMS BOTH CONCLUSIONS (test-first, before the ----
+    # conformance wiring below relies on it): an under-stiff floor section is
+    # ALSO caught by FEA (not just the closed form), and the reasoned section
+    # ALSO holds up under FEA, agreeing with the analytic estimate within a
+    # stated tolerance because this is a plain prismatic bar (fea_deflection.py's
+    # cross-check caveat). This is fea_deflection.fea_tip_deflection_mm's very
+    # first real-part use in this module.
+    fea_floor_delta = fea_tip_deflection_mm(40.0, 40.0, b_sane, 3.0, E_pla, nu_pla, refine=2)
+    fea_built_delta = fea_tip_deflection_mm(40.0, 40.0, b_sane, tv.value, E_pla, nu_pla, refine=2)
+    assert fea_floor_delta > 1.0, fea_floor_delta          # FEA also says: the floor part sags
+    assert fea_built_delta <= 1.0 + 1e-6, fea_built_delta  # FEA also says: the reasoned part holds
+    cross_check_pct = abs(fea_built_delta - built_delta) / built_delta
+    assert cross_check_pct < 0.20, (
+        f"FEA and the closed form should agree within ~20% on this plain prismatic "
+        f"bar (measured ~12% during development) -- got {cross_check_pct:.1%}: "
+        f"analytic={built_delta:.4f}mm, FEA={fea_built_delta:.4f}mm")
 
     # ---- build the sane part + FULL conformance (incl. stiffness) PASSES -----
     partS, valsS, layoutS = build_strut(sane)
@@ -563,7 +610,9 @@ if __name__ == "__main__":
 
     # TAMPER 3 (the important one): a member built at the manufacturing FLOOR
     # when stiffness demanded more -- geometrically fine, but UNDER-STIFF. The
-    # stiffness conformance check must catch it even though every hole is right.
+    # FEA-BACKED stiffness conformance check must catch it even though every
+    # hole is right -- proving FEA independently catches an under-stiff part,
+    # not just the closed form it's meant to check.
     def built_at_floor(spec):
         V = {k: dv.value for k, dv in resolve_strut(spec).values.items()}
         s = V["hole_spacing_mm"]
@@ -582,7 +631,7 @@ if __name__ == "__main__":
     assert not repT3.all_passed(), "an under-stiff (floor-thickness) member must FAIL"
     by_name = {c.name: c for c in repT3.checks}
     assert not by_name["stiffness (tip deflection within allowance)"].passed, \
-        "the STIFFNESS check specifically must be the one that bites"
+        "the FEA-backed STIFFNESS check specifically must be the one that bites"
 
     print("strut_family.py self-tests passed:")
     print("  - SANE spec: STIFFNESS governs (~{:.2f}mm, 'optimized', bound by the "
@@ -591,11 +640,14 @@ if __name__ == "__main__":
     print("  - proof: the 3.0mm floor section would deflect ~{:.2f}mm (> 1.0mm "
           "limit); the reasoned {:.2f}mm section deflects ~{:.2f}mm (within limit);"
           .format(floor_delta, tv.value, built_delta))
-    print("  - real build + FULL conformance (geometry + stiffness) PASSES;")
+    print("  - FEA independently confirms both: floor ~{:.2f}mm (fails), reasoned "
+          "~{:.2f}mm (holds) -- {:.1%} from the analytic estimate on this prismatic bar;"
+          .format(fea_floor_delta, fea_built_delta, cross_check_pct))
+    print("  - real build + FULL conformance (geometry + FEA-backed stiffness) PASSES;")
     print("  - DRONE-CLASS spec (300mm reach, 8mm envelope): REFUSED with computed "
           "deflection and concrete exits; the SAME proportion builds in a deeper "
           "envelope;")
     print("  - tampers all caught: wrong-spec part, a missing root hole (only that "
           "hole fails), and -- the key one -- an under-stiff floor-thickness member "
-          "that the STIFFNESS conformance check bites even though its holes are "
-          "perfect.")
+          "that the FEA-BACKED stiffness conformance check bites even though its "
+          "holes are perfect.")

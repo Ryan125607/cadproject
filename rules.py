@@ -79,6 +79,11 @@ PROCESS_MATERIAL = {
         # made, not a datasheet bulk number -- FDM is anisotropic and
         # inter-layer stiffness is lower than bulk. # VERIFY -- yours to lock.
         "modulus_mpa": 3000.0,        # VERIFY (bulk PLA ~3.0-3.5 GPa; FDM lower)
+        # Poisson's ratio -- a NEW material datum the analytic beam model never
+        # needed (bending deflection is nearly nu-independent) but 3D linear
+        # elasticity (fea_deflection.py, 2026-07-26) requires to assemble the
+        # Lame parameters from BOTH E and nu. # VERIFY -- yours to lock.
+        "poisson_ratio": 0.35,        # VERIFY (bulk PLA ~0.30-0.40; FDM isotropic-in-plane assumption)
     },
     ("CNC", "aluminium"): {           # VERIFY
         "min_wall_mm": 1.0,
@@ -86,6 +91,7 @@ PROCESS_MATERIAL = {
         "min_fillet_mm": 0.5,
         "yield_mpa": 270.0,           # VERIFY (6061-T6 ~270 MPa; wrought, near-isotropic)
         "modulus_mpa": 69000.0,       # VERIFY (6061-T6 ~68-69 GPa; near-isotropic)
+        "poisson_ratio": 0.33,        # VERIFY (6061-T6 ~0.33, wrought aluminium typical)
     },
     ("CNC", "steel"): {                # VERIFY -- added 2026-07-14, on request
         # "any steel" was left to this layer's judgment (not the AI's -- the
@@ -99,6 +105,7 @@ PROCESS_MATERIAL = {
         "min_fillet_mm": 0.5,
         "yield_mpa": 370.0,           # VERIFY (1018 cold-rolled, ~54,000psi/370MPa)
         "modulus_mpa": 200000.0,      # VERIFY (1018 mild steel ~200-205 GPa)
+        "poisson_ratio": 0.30,        # VERIFY (mild/carbon steel textbook ~0.29-0.30)
     },
 }
 

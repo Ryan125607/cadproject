@@ -47,7 +47,12 @@ column family (2026-07-26) is the first PROOF of that seam beyond the strut:
 reconcile_thickness -- the reconciler does not know or care that "buckling"
 is a fundamentally different physical mechanism (geometric instability, not
 material yield) than the strength/stiffness bounds it already reconciled; it
-only ever compares `required_mm` numbers and reports the largest.
+only ever compares `required_mm` numbers and reports the largest. The
+beam-column family (2026-07-26) pushes the seam one step further still:
+`combined_stress` and `beam_column_interaction` feed the SAME reconciler for
+a COUPLED LOADING (axial + bending acting together, not two mechanisms
+racing under one load) -- again zero changes here, because the reconciler
+was never doing physics in the first place, only comparing numbers.
 """
 
 from __future__ import annotations
@@ -199,6 +204,64 @@ def euler_buckling(load_N: float, length_mm: float, K: float, modulus_mpa: float
                  f"the Euler critical load / SF_buckling ({material}, "
                  f"~{load_N:.0f}N at {length_mm:.0f}mm length, K={K:g}, "
                  f"SF_buckling {sf_buckling:g})"))
+
+
+def combined_stress(load_N: float, moment_N_mm: float, yield_mpa: float, sf: float,
+                    material: str) -> ThicknessConstraint:
+    """Thinnest SOLID SQUARE section side keeping FIRST-ORDER combined
+    (additive) axial + bending stress under yield/SF -- the SHORT-regime
+    beam-column bound (increment following buckling, 2026-07-26). NO
+    amplification, NO buckling physics (see beam_column.py's module
+    docstring: coupling is a slender-regime phenomenon; a short, stocky
+    member under both loads just adds stresses).
+
+    Uses beam_column.min_dimension_for_combined_stress_mm (the BEAM-COLUMN
+    owner). ONLY VALID where the caller has already confirmed the section
+    lands in the SHORT regime (buckling.buckling_regime) -- same
+    model-validity discipline as `euler_buckling` above.
+    """
+    from beam_column import min_dimension_for_combined_stress_mm
+    s = min_dimension_for_combined_stress_mm(load_N, moment_N_mm, yield_mpa, sf)
+    return ThicknessConstraint(
+        name="combined_stress",
+        required_mm=s,
+        role="optimized", source_type="objective", source_id="minimize_mass",
+        bound_by="axial_stress + bending_stress <= yield/SF",
+        explain=(f"thinnest solid square section keeping first-order combined "
+                 f"(additive) axial+bending stress under yield/SF ({material}, "
+                 f"~{load_N:.0f}N axial, ~{moment_N_mm:.0f}N*mm moment, SF {sf:g})"))
+
+
+def beam_column_interaction(load_N: float, moment_N_mm: float, length_mm: float,
+                            K: float, modulus_mpa: float, yield_mpa: float,
+                            sf: float, sf_buckling: float, material: str,
+                            Cm: float = 1.0) -> ThicknessConstraint:
+    """Thinnest SOLID SQUARE section side satisfying the AMPLIFIED
+    axial+bending interaction check -- the SLENDER-regime beam-column bound,
+    the engine's first COUPLED-LOADING constraint (increment following
+    buckling, 2026-07-26).
+
+        P/P_c + B1*M/M_c <= 1.0   (B1 = Cm/(1-P/P_cr), the P-delta amplification)
+
+    Uses beam_column.min_dimension_for_interaction_mm (the BEAM-COLUMN
+    owner, itself composing buckling.py for P_cr and
+    beam_deflection.rect_second_moment_mm4 for the section properties -- no
+    re-derivation here or there). ONLY VALID where the caller has already
+    confirmed the section lands in the SLENDER regime -- same model-validity
+    discipline as `euler_buckling`.
+    """
+    from beam_column import min_dimension_for_interaction_mm
+    s = min_dimension_for_interaction_mm(
+        load_N, moment_N_mm, length_mm, K, modulus_mpa, yield_mpa, sf, sf_buckling, Cm)
+    return ThicknessConstraint(
+        name="beam_column_interaction",
+        required_mm=s,
+        role="optimized", source_type="objective", source_id="minimize_mass",
+        bound_by="P/P_c + B1*M/M_c <= 1 (amplified interaction)",
+        explain=(f"thinnest solid square section satisfying the amplified axial+"
+                 f"bending interaction ({material}, ~{load_N:.0f}N axial, "
+                 f"~{moment_N_mm:.0f}N*mm moment at {length_mm:.0f}mm length, K={K:g}, "
+                 f"SF {sf:g}, SF_buckling {sf_buckling:g}, Cm {Cm:g})"))
 
 
 # ===========================================================================
@@ -400,6 +463,39 @@ if __name__ == "__main__":
     assert r7.binding.name == "axial_crushing", f"expected crushing to bind, got {r7.binding.name}"
     assert r7.binding.bound_by == "axial_stress <= yield/SF"
 
+    # =====================================================================
+    # CASE 8/9 -- the BEAM-COLUMN family's constructors (increment following
+    # buckling, 2026-07-26): combined_stress and beam_column_interaction, fed
+    # to the SAME reconciler. Proves the seam holds for a COUPLED LOADING
+    # (axial + bending together), not just competing failure mechanisms.
+    # =====================================================================
+    P_bc, M_bc, L_bc = 3000.0, 200_000.0, 1500.0
+
+    # CASE 8: INTERACTION binds (slender, L=1500mm) -- the Step-0 worked case.
+    cons8 = [
+        manufacturing_floor(1.0, "CNC", "steel"),
+        beam_column_interaction(P_bc, M_bc, L_bc, 1.0, E_steel, sigma_y_steel,
+                                sf_steel, sfb_steel, "steel"),
+    ]
+    r8 = reconcile_thickness(cons8)
+    assert isinstance(r8, Sized)
+    assert r8.binding.name == "beam_column_interaction"
+    assert r8.binding.bound_by == "P/P_c + B1*M/M_c <= 1 (amplified interaction)"
+    assert 23.3 < r8.thickness_mm < 23.5, r8.thickness_mm   # matches beam_column.py's ~23.38mm
+
+    # CASE 9: COMBINED STRESS binds (short, same P/M -- no length dependence at
+    # all) -- proving the binder genuinely reflects a DIFFERENT constructor,
+    # not the same interaction math with different numbers.
+    cons9 = [
+        manufacturing_floor(1.0, "CNC", "steel"),
+        combined_stress(P_bc, M_bc, sigma_y_steel, sf_steel, "steel"),
+    ]
+    r9 = reconcile_thickness(cons9)
+    assert isinstance(r9, Sized)
+    assert r9.binding.name == "combined_stress"
+    assert r9.binding.bound_by == "axial_stress + bending_stress <= yield/SF"
+    assert 18.8 < r9.thickness_mm < 19.0, r9.thickness_mm   # matches beam_column.py's ~18.94mm
+
     print("constraints.py self-tests passed: the reconciler picks the correct "
           "binding constraint across a SET (floor / strength / stiffness) and the "
           "binder genuinely flips with the proportions; the headline case has "
@@ -411,4 +507,7 @@ if __name__ == "__main__":
           "SAME unedited reconciler correctly picks BUCKLING over crushing for a "
           "slender column and CRUSHING over buckling for a short one -- the seam "
           "holds for a genuinely different failure mechanism, not just a bigger "
-          "bending/deflection number.")
+          "bending/deflection number; and (increment following buckling, "
+          "2026-07-26) the SAME reconciler sizes a COUPLED axial+bending load via "
+          "beam_column_interaction (slender, ~23.4mm) and combined_stress (short, "
+          "~18.9mm) -- the seam holds for coupled loading too.")

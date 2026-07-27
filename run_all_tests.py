@@ -83,10 +83,16 @@ CATALOG = [
 # column_family.py is NOT here for the same reason strut_family.py isn't --
 # builds real geometry, closes on the user machine directly
 # (`py -3.12 column_family.py`).
+# beam_column.py joined 2026-07-26 (the beam-column-interaction increment) --
+# also PURE (stdlib only; the interaction root-find is plain Python bisection,
+# no kernel). beam_column_family.py is NOT here for the same reason -- builds
+# real geometry, closes on the user machine directly
+# (`py -3.12 beam_column_family.py`).
 CONSTRAINT_SPINE = [
     ("beam_deflection", ["beam_deflection.py"]),   # the stiffness (deflection) model
     ("constraints",     ["constraints.py"]),       # the binding-constraint reconciler
     ("buckling",        ["buckling.py"]),          # the buckling (geometric-instability) model
+    ("beam_column",     ["beam_column.py"]),       # the beam-column (coupled-loading) interaction model
 ]
 
 

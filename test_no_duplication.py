@@ -122,6 +122,23 @@ OWNERSHIP = {
     "resolve_column":                   {"column_family.py"},
     "build_column":                     {"column_family.py"},
     "check_column_conformance":         {"column_family.py"},
+    # beam-column interaction (increment following buckling, 2026-07-26):
+    # beam_column.py is a DECLARED, independent COUPLING model owner (the
+    # engine's first coupled-LOADING physics, composing buckling.py +
+    # beam_deflection.py + rules -- restates none of their math).
+    # constraints.py gains two constructors (combined_stress,
+    # beam_column_interaction) feeding the UNCHANGED reconcile_thickness.
+    # beam_column_family.py is the new part-surface family (reuses
+    # column_family.py's END_CONDITION/AXIAL_LOAD tables read-only). See
+    # CODEBASE_MAP.md Layer 2 / Layer 5.
+    "moment_amplification_factor":      {"beam_column.py"},
+    "interaction_ratio":                {"beam_column.py"},
+    "min_dimension_for_interaction_mm": {"beam_column.py"},
+    "combined_stress":                  {"constraints.py"},
+    "beam_column_interaction":          {"constraints.py"},
+    "resolve_beam_column":              {"beam_column_family.py"},
+    "build_beam_column":                {"beam_column_family.py"},
+    "check_beam_column_conformance":    {"beam_column_family.py"},
     "sku_to_spec":          {"catalog.py"},
     "sku_info":             {"catalog.py"},
     "list_skus":            {"catalog.py"},

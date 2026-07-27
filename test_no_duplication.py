@@ -100,6 +100,12 @@ OWNERSHIP = {
     # model, the calibrate_stress.py <-> rules.py verification-copy pattern)
     # -- not a duplicate. See CODEBASE_MAP.md Layer 2.
     "fea_tip_deflection_mm":            {"fea_deflection.py"},
+    "fea_tip_deflection_from_solid_mm": {"fea_deflection.py"},
+    # sizer/validator reconciliation (increment following the FEA validator,
+    # 2026-07-26): the Richardson-extrapolation + pass/fail/inconclusive
+    # verdict machinery. See CODEBASE_MAP.md Layer 2.
+    "richardson_converged_mm":          {"fea_deflection.py"},
+    "stiffness_verdict":                {"fea_deflection.py"},
     "sku_to_spec":          {"catalog.py"},
     "sku_info":             {"catalog.py"},
     "list_skus":            {"catalog.py"},

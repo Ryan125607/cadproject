@@ -107,6 +107,9 @@ Kernel (build123d) and gmsh are touched only lazily, inside
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Optional
+
 import numpy as np
 from skfem import (
     Basis, ElementTetP1, ElementTetP2, ElementVector, FacetBasis, LinearForm,
@@ -124,11 +127,15 @@ _QUADRATIC = "P2"
 # 1. THE CORE SOLVE -- shared by the box ruler and the built-solid path. Both
 #    reduce to "clamp the x=x_root face, load the x=x_tip face, solve".
 # ===========================================================================
-def _solve_cantilever(mesh, x_root, x_tip, load_N, modulus_mpa, poisson_ratio,
-                       element_order):
-    """Clamp every dof on the x=x_root face; apply a uniform z-traction on
-    the x=x_tip face whose resultant is load_N; solve 3D linear elasticity.
-    Returns (basis, u) -- the full solution vector (root dofs included, as 0).
+def _solve_with_facets(mesh, root_facets, tip_facets, load_N, modulus_mpa,
+                        poisson_ratio, element_order):
+    """Clamp every dof on `root_facets`; apply a uniform z-traction on
+    `tip_facets` whose resultant is load_N; solve 3D linear elasticity.
+    Returns (basis, tip_facets, u) -- the full solution vector (root dofs
+    included, as 0). The low-level primitive: both the box ruler (root/tip =
+    two flat x=const planes) and the bolt-hole-clamped built-solid path
+    (root = the 4 hole-wall cylindrical surfaces, tip = the true tip face)
+    reduce to "clamp this facet set, load that one."
     """
     if element_order == "P2":
         elem = ElementVector(ElementTetP2())
@@ -141,16 +148,12 @@ def _solve_cantilever(mesh, x_root, x_tip, load_N, modulus_mpa, poisson_ratio,
     lam, mu = lame_parameters(modulus_mpa, poisson_ratio)
     K = linear_elasticity(lam, mu).assemble(basis)
 
-    root_facets = mesh.facets_satisfying(lambda x: np.isclose(x[0], x_root, atol=1e-6))
     if root_facets.size == 0:
-        raise ValueError(f"no facets found at the root plane x={x_root:g} -- "
-                          "mesh does not extend to the clamp face")
+        raise ValueError("no root (clamp) facets given -- mesh/BC setup is broken")
     root_dofs = basis.get_dofs(facets=root_facets)
 
-    tip_facets = mesh.facets_satisfying(lambda x: np.isclose(x[0], x_tip, atol=1e-6))
     if tip_facets.size == 0:
-        raise ValueError(f"no facets found at the tip plane x={x_tip:g} -- "
-                          "mesh does not extend to the load face")
+        raise ValueError("no tip (load) facets given -- mesh/BC setup is broken")
     fb = FacetBasis(mesh, elem, facets=tip_facets)
     tip_area_mm2 = float(np.sum(fb.dx))
     if tip_area_mm2 <= 0:
@@ -163,19 +166,69 @@ def _solve_cantilever(mesh, x_root, x_tip, load_N, modulus_mpa, poisson_ratio,
 
     f = _tip_traction.assemble(fb)
     u = solve(*condense(K, f, D=root_dofs))
+    return basis, tip_facets, u
+
+
+def _solve_cantilever(mesh, x_root, x_tip, load_N, modulus_mpa, poisson_ratio,
+                       element_order):
+    """Flat-plane convenience wrapper over `_solve_with_facets`: clamp the
+    x=x_root face, load the x=x_tip face. Used by the box ruler."""
+    root_facets = mesh.facets_satisfying(lambda x: np.isclose(x[0], x_root, atol=1e-6))
+    if root_facets.size == 0:
+        raise ValueError(f"no facets found at the root plane x={x_root:g} -- "
+                          "mesh does not extend to the clamp face")
+    tip_facets = mesh.facets_satisfying(lambda x: np.isclose(x[0], x_tip, atol=1e-6))
+    if tip_facets.size == 0:
+        raise ValueError(f"no facets found at the tip plane x={x_tip:g} -- "
+                          "mesh does not extend to the load face")
+    basis, tip_facets, u = _solve_with_facets(
+        mesh, root_facets, tip_facets, load_N, modulus_mpa, poisson_ratio, element_order)
     return basis, mesh, x_tip, u
 
 
-def _max_abs_tip_uz_mm(basis, mesh, x_tip, u):
-    """max |u_z| over every dof on the x=x_tip face (mm) -- the worst point on
-    the tip, the same quantity beam_deflection.py's closed form and
+def _hole_wall_facets(mesh, holes_xy_r, radius_band=(0.75, 1.0)):
+    """Boundary facets whose midpoint lies on the cylindrical wall of one of
+    the given holes (`holes_xy_r`: iterable of (x_mm, y_mm, radius_mm),
+    cylinder axis assumed Z, i.e. every hole bored straight through the
+    part's thickness -- true of strut_family's root bolt holes).
+
+    USED FOR: clamping a bolted root at the ACTUAL bolt locations, instead of
+    an idealized flat base face -- see `fea_tip_deflection_from_solid_mm`'s
+    module-level discussion of why this is the physically defensible choice
+    (a clearance-fit bolted joint is restrained at the 4 hole locations, not
+    bonded along the entire root face).
+
+    WHY A RADIUS BAND, NOT `isclose` TO THE TRUE RADIUS: a curved cylindrical
+    surface is approximated by FLAT triangular facets, so a facet's midpoint
+    sits slightly INSIDE the true radius (chording) -- how far inside depends
+    on the mesh's angular resolution around the hole, not a fixed tolerance.
+    `radius_band=(0.75, 1.0)` accepts anything from noticeably chorded to
+    dead-on the true radius, while excluding the flat top/bottom face
+    (whose facets start AT radius >= the true radius and grow outward, so
+    they never fall inside the band). Verified on the actual strut mesh: wall
+    facets found their z-coordinates span the FULL thickness (0..t), not
+    clustered at one face -- confirming this selects the wall, not a flat-
+    face collar around the hole.
+    """
+    def _on_any_hole(midp):
+        x, y = midp[0], midp[1]
+        hit = np.zeros(x.shape, dtype=bool)
+        for hx, hy, hr in holes_xy_r:
+            r = np.hypot(x - hx, y - hy)
+            hit |= (r >= radius_band[0] * hr) & (r <= radius_band[1] * hr)
+        return hit
+    return mesh.facets_satisfying(_on_any_hole, boundaries_only=True)
+
+
+def _max_abs_tip_uz_mm(basis, tip_facets, u):
+    """max |u_z| over every dof on the tip-load facets (mm) -- the worst
+    point on the tip, the same quantity beam_deflection.py's closed form and
     strut_family's delta_max both bound. For a section this slender the tip
     face barely varies (self-tested below: the whole face moves together to
     within a fraction of a percent), so "max" vs "mean" is not a live
     ambiguity here -- but "max" is the conservative, honest choice.
     """
     z_idx = basis.split_indices()[2]
-    tip_facets = mesh.facets_satisfying(lambda x: np.isclose(x[0], x_tip, atol=1e-6))
     tip_dofs = np.asarray(basis.get_dofs(facets=tip_facets).all())
     tip_z_dofs = np.intersect1d(tip_dofs, z_idx)
     if tip_z_dofs.size == 0:
@@ -210,7 +263,8 @@ def fea_tip_deflection_mm(load_N: float, length_mm: float, width_mm: float,
     mesh = MeshTet().refined(refine).scaled((length_mm, width_mm, thickness_mm))
     basis, mesh, x_tip, u = _solve_cantilever(
         mesh, 0.0, length_mm, load_N, modulus_mpa, poisson_ratio, _QUADRATIC)
-    return _max_abs_tip_uz_mm(basis, mesh, x_tip, u)
+    tip_facets = mesh.facets_satisfying(lambda x: np.isclose(x[0], x_tip, atol=1e-6))
+    return _max_abs_tip_uz_mm(basis, tip_facets, u)
 
 
 # ===========================================================================
@@ -268,26 +322,41 @@ def _step_mesh_to_skfem(step_path: str, mesh_size_mm: float) -> "MeshTet":
 
 def fea_tip_deflection_from_solid_mm(solid, load_N: float, modulus_mpa: float,
                                       poisson_ratio: float,
+                                      clamp_holes=None,
                                       mesh_size_mm: float = None) -> float:
     """Mesh an ACTUAL build123d solid (STEP export -> gmsh -> meshio) and
-    solve the same clamped-root / tip-traction problem as the ruler, but on
-    the true geometry. The clamp/load planes are taken from the solid's own
-    bounding box (x_min = root, x_max = tip) so this works for any solid
-    whose load-bearing axis is X (true of strut_family's bar).
+    solve a clamped-root / tip-traction problem on the true geometry. The
+    LOAD plane is always the solid's true tip face (x = bounding-box max --
+    an unambiguous real geometric boundary). The CLAMP (root) boundary
+    condition has two modes:
+
+      - `clamp_holes` GIVEN (a list of (x_mm, y_mm, radius_mm), one per bolt
+        hole) -- clamps the cylindrical WALL of each hole (`_hole_wall_facets`).
+        This is the PHYSICALLY DEFENSIBLE choice for a bolted root: a
+        clearance-fit bolted joint (this family uses ISO 273 clearance holes,
+        `rules.ISO273_CLEARANCE`) is restrained at the four bolt locations,
+        not bonded along the entire root face. strut_family.py always uses
+        this mode. # VERIFY (a boundary-condition MODELING decision: treats
+        each hole wall as ideally, fully clamped -- no bolt-joint compliance
+        or preload-dependent stiffness, same "ideal clamped root" idealization
+        the honest ceiling already accepts, just applied at the true bolt
+        locations instead of a flat idealized face).
+      - `clamp_holes` OMITTED -- clamps the solid's x = bounding-box-minimum
+        FACE instead (the whole base, treated as infinitely rigid). Kept only
+        as a lower-fidelity fallback / for a solid with no through-holes to
+        clamp at all -- NOT used by strut_family.py, because for a part whose
+        root pad is 43mm long but only actually pinned at two rows of bolts
+        6mm and 37mm in from the edge, clamping the FAR base edge instead of
+        the real bolt locations overstates the flexible span by roughly 2x
+        and the resulting deflection by roughly 2^3 -- a modeling error far
+        bigger than anything a stiffness knockdown should be asked to absorb.
 
     `mesh_size_mm` defaults to the solid's smallest bounding-box dimension
     (so the thin/bending direction gets at least one full element cap
     through it, rather than gmsh's undriven size heuristic, which sizes off
     the OVERALL bounding box and can leave the thin direction resolved by
     only a sliver -- see `_step_mesh_to_skfem`'s docstring) -- # VERIFY, a
-    meshing-resolution choice, not a physical constant. Checked empirically
-    (self-test below) at three mesh densities (the gmsh default heuristic,
-    this default, and half this default): the built-solid-vs-box gap holds
-    stable at ~12-13% across all three, meaning that gap is a REAL structural
-    effect (the root holes measurably softening the loaded root region), not
-    a meshing artifact that a finer mesh would close -- so this default is
-    fast (seconds, not the ~90s a materially finer mesh costs) without
-    trading away accuracy.
+    meshing-resolution choice, not a physical constant.
 
     This is the ONLY function in this module that touches build123d or gmsh,
     and it does so lazily (imported here, not at module load) -- importing
@@ -313,9 +382,153 @@ def fea_tip_deflection_from_solid_mm(solid, load_N: float, modulus_mpa: float,
             if os.path.exists(p):
                 os.remove(p)
 
-    basis, mesh, x_tip, u = _solve_cantilever(
-        mesh, x_root, x_tip, load_N, modulus_mpa, poisson_ratio, _QUADRATIC)
-    return _max_abs_tip_uz_mm(basis, mesh, x_tip, u)
+    if clamp_holes:
+        root_facets = _hole_wall_facets(mesh, clamp_holes)
+        if root_facets.size == 0:
+            raise ValueError(
+                "no hole-wall facets found for the given clamp_holes -- check "
+                "the (x,y,radius) values match the actual solid's holes")
+    else:
+        root_facets = mesh.facets_satisfying(lambda x: np.isclose(x[0], x_root, atol=1e-6))
+        if root_facets.size == 0:
+            raise ValueError(f"no facets found at the root plane x={x_root:g}")
+
+    tip_facets = mesh.facets_satisfying(lambda x: np.isclose(x[0], x_tip, atol=1e-6))
+    if tip_facets.size == 0:
+        raise ValueError(f"no facets found at the tip plane x={x_tip:g}")
+
+    basis, tip_facets, u = _solve_with_facets(
+        mesh, root_facets, tip_facets, load_N, modulus_mpa, poisson_ratio, _QUADRATIC)
+    return _max_abs_tip_uz_mm(basis, tip_facets, u)
+
+
+# ===========================================================================
+# 4. THE CONVERGED VERDICT -- Richardson extrapolation + a three-way
+#    pass/fail/inconclusive decision (increment following the FEA validator,
+#    2026-07-26). A single mesh's pass/fail near the deflection limit is a
+#    coincidence of that mesh's own discretization error; this section makes
+#    the verdict a property of the CONVERGED solution instead, with an
+#    honest uncertainty band, and REFUSES TO GUESS (returns "inconclusive")
+#    when that band straddles the limit -- the numerical analog of this
+#    engine's spec-level refusal discipline, applied to its own arithmetic.
+#
+# Richardson extrapolation assumes the solution error shrinks like C*h^p as
+# the mesh size h shrinks (p = the "order" of convergence) -- true only once
+# the mesh sequence is fine enough to be in the ASYMPTOTIC range. `order` is
+# NOT a universal constant: it depends on the mesh GENERATOR, not just the
+# element type. This module's two mesh families converge at genuinely
+# different observed rates (measured, not assumed) --
+#   - the box ruler's `MeshTet().refined(n)` uniform reference-cube
+#     refinement, on the strut's own (wide, thin) box proportions: p ~ 1.4
+#     (refine 2/3/4 gave 0.8764 / 0.9166 / 0.9318mm) -- lower than the
+#     "clean" P2 rate because uniform refinement of a scaled reference cube
+#     produces skewed, anisotropic elements on a non-cubic box, not because
+#     anything is wrong.
+#   - gmsh's unstructured tet remeshing of the real, bolt-hole-clamped strut
+#     solid (mesh_size 4.3/3.01/2.15mm): p ~ 2.9 (delta 1.6110 / 1.6161 /
+#     1.6179mm) -- closer to P2's textbook rate on a well-shaped unstructured
+#     mesh. strut_family.py carries this constant (`SOLID_CONVERGENCE_ORDER`)
+#     since it comes from strut_family's own Step-0 diagnostic, not a generic
+#     property of this module.
+# `richardson_converged_mm` therefore takes `order` as a REQUIRED argument --
+# no silent global default that would be wrong for whichever mesh family the
+# caller isn't using.
+# ===========================================================================
+@dataclass(frozen=True)
+class ConvergedDeflection:
+    """A Richardson-extrapolated tip deflection with an honest uncertainty
+    band, and whether the extrapolation itself is trustworthy.
+
+    converged_mm   -- the Richardson-extrapolated (estimated true, mesh-
+                      independent) deflection.
+    band_mm        -- +/- uncertainty around converged_mm (see
+                      `richardson_converged_mm`'s band_multiplier).
+    observed_order -- the `order` this extrapolation was computed with.
+    order_is_sane  -- False means DON'T TRUST converged_mm/band_mm (the two
+                      input meshes were non-monotone, or the assumed order
+                      produced a degenerate extrapolation) -- callers must
+                      treat this as inconclusive, never fall back to a raw
+                      single-mesh number silently.
+    coarse_mm, fine_mm -- the two inputs, kept for reporting.
+    """
+    converged_mm: float
+    band_mm: float
+    observed_order: float
+    order_is_sane: bool
+    coarse_mm: float
+    fine_mm: float
+
+
+def richardson_converged_mm(coarse_mm: float, fine_mm: float, mesh_ratio: float,
+                             order: float, band_multiplier: float = 1.5
+                             ) -> ConvergedDeflection:
+    """Two-mesh Richardson extrapolation of a tip deflection.
+
+    coarse_mm, fine_mm -- deflections from a coarser and a finer mesh (mesh
+                          size h_coarse > h_fine).
+    mesh_ratio         -- h_coarse / h_fine (> 1).
+    order              -- the assumed order of convergence p (REQUIRED, see
+                          the module note above -- calibrated once per mesh
+                          family from a real 3-mesh study, not guessed).
+    band_multiplier    -- the uncertainty band is this many times the
+                          extrapolation's own correction term |converged -
+                          fine| -- i.e. a stated safety margin over the
+                          estimated remaining discretization error, not the
+                          raw correction itself. # VERIFY (an engineering
+                          tolerance: 1.5x gives real headroom without being
+                          so loose that the verdict is inconclusive whenever
+                          it matters).
+
+    Both this module's mesh families (box ruler, gmsh built-solid) converge
+    from the STIFF side (deflection increases monotonically toward the true
+    value as the mesh refines) -- confirmed empirically for both. A DECREASE
+    (fine_mm < coarse_mm) therefore signals a non-monotone, non-asymptotic
+    sequence; `order_is_sane` is set False and callers must not trust the
+    extrapolation. A degenerate `mesh_ratio ** order <= 1` (order too small
+    or mesh_ratio too close to 1) is guarded the same way.
+    """
+    if mesh_ratio <= 1.0:
+        raise ValueError("mesh_ratio (h_coarse/h_fine) must be > 1")
+    step = fine_mm - coarse_mm
+    denom = mesh_ratio ** order - 1.0
+    order_is_sane = step >= 0 and denom > 1e-9
+    if order_is_sane:
+        converged = fine_mm + step / denom
+    else:
+        converged = fine_mm   # untrusted; callers must gate on order_is_sane
+    band = band_multiplier * abs(converged - fine_mm)
+    return ConvergedDeflection(converged_mm=converged, band_mm=band,
+                                observed_order=order, order_is_sane=order_is_sane,
+                                coarse_mm=coarse_mm, fine_mm=fine_mm)
+
+
+def stiffness_verdict(converged: ConvergedDeflection, delta_max_mm: float):
+    """(verdict: str, explain: str). verdict is one of 'pass' / 'fail' /
+    'inconclusive'. THE refuse-don't-guess rule for a numerical verdict: if
+    the extrapolation itself isn't trustworthy, or the uncertainty band
+    straddles delta_max, this is 'inconclusive' -- NEVER silently rounded to
+    a pass or a fail. A caller seeing 'inconclusive' should refine the mesh
+    and re-check, not treat it as either verdict.
+    """
+    if not converged.order_is_sane:
+        return "inconclusive", (
+            f"mesh sequence not in the asymptotic range (coarse={converged.coarse_mm:.4f}mm, "
+            f"fine={converged.fine_mm:.4f}mm, assumed order={converged.observed_order:g}) -- "
+            "the extrapolation is not trustworthy; refine the mesh and re-check")
+    lo = converged.converged_mm - converged.band_mm
+    hi = converged.converged_mm + converged.band_mm
+    if hi <= delta_max_mm:
+        return "pass", (
+            f"converged {converged.converged_mm:.4f}mm +/- {converged.band_mm:.4f}mm "
+            f"(worst case {hi:.4f}mm) <= limit {delta_max_mm:g}mm")
+    if lo > delta_max_mm:
+        return "fail", (
+            f"converged {converged.converged_mm:.4f}mm +/- {converged.band_mm:.4f}mm "
+            f"(best case {lo:.4f}mm) > limit {delta_max_mm:g}mm")
+    return "inconclusive", (
+        f"converged {converged.converged_mm:.4f}mm +/- {converged.band_mm:.4f}mm "
+        f"straddles the limit {delta_max_mm:g}mm ([{lo:.4f}, {hi:.4f}]) -- "
+        "refine the mesh and re-check rather than guess")
 
 
 # ===========================================================================
@@ -362,7 +575,8 @@ if __name__ == "__main__":
     # fea_tip_deflection_mm never exposes element_order.
     mesh_p1 = MeshTet().refined(2).scaled((L, b, t))
     basis_p1, mesh_p1b, xt, u_p1 = _solve_cantilever(mesh_p1, 0.0, L, W, E_steel, nu_steel, "P1")
-    d_p1 = _max_abs_tip_uz_mm(basis_p1, mesh_p1b, xt, u_p1)
+    tip_facets_p1 = mesh_p1b.facets_satisfying(lambda x: np.isclose(x[0], xt, atol=1e-6))
+    d_p1 = _max_abs_tip_uz_mm(basis_p1, tip_facets_p1, u_p1)
     p1_rel_err = abs(d_p1 - closed_form) / closed_form
     assert p1_rel_err > 0.20, (
         f"P1 (linear tets) MUST fail the ~5-6% agreement band (shear locking) -- "
@@ -432,3 +646,71 @@ if __name__ == "__main__":
           "not negligible -- honestly measured rather than assumed, and small enough to "
           "license strut_family.py's fast box-ruler conformance gate over re-meshing the "
           "real solid on every check.")
+
+    # =====================================================================
+    # CONVERGED-VERDICT tests (increment following the FEA validator,
+    # 2026-07-26) -- Richardson extrapolation + the pass/fail/inconclusive
+    # decision. Uses the box ruler's OWN empirically observed order (~1.4,
+    # measured from a real 3-mesh refine=2/3/4 study on the strut's box
+    # proportions, b=43mm/t=4.3mm/reach=40mm/PLA -- see the section-4 module
+    # note above), so this is a real calibration, not an invented number.
+    # =====================================================================
+    BOX_ORDER = 1.4   # # VERIFY -- measured from refine 2/3/4 on this exact box (see above)
+    b_ruler, t_ruler, reach_ruler, load_ruler = 43.0, 4.3, 40.0, 40.0
+    E_ruler, nu_ruler = 3000.0, 0.35
+
+    d_r2 = fea_tip_deflection_mm(load_ruler, reach_ruler, b_ruler, t_ruler, E_ruler, nu_ruler, refine=2)
+    d_r3 = fea_tip_deflection_mm(load_ruler, reach_ruler, b_ruler, t_ruler, E_ruler, nu_ruler, refine=3)
+    d_r4 = fea_tip_deflection_mm(load_ruler, reach_ruler, b_ruler, t_ruler, E_ruler, nu_ruler, refine=4)
+    assert isclose(d_r2, 0.8764, abs_tol=5e-3), d_r2
+    assert isclose(d_r3, 0.9166, abs_tol=5e-3), d_r3
+    assert isclose(d_r4, 0.9318, abs_tol=5e-3), d_r4
+
+    # --- (a) PASS -- the Richardson-converged (refine 2,3) estimate agrees --
+    # with the INDEPENDENT, finer refine=4 single-mesh value within its band.
+    conv_23 = richardson_converged_mm(d_r2, d_r3, mesh_ratio=2.0, order=BOX_ORDER)
+    assert conv_23.order_is_sane, conv_23
+    assert (conv_23.converged_mm - conv_23.band_mm) <= d_r4 <= (conv_23.converged_mm + conv_23.band_mm), (
+        f"refine=4 ({d_r4}) should fall inside the (refine 2,3)-Richardson band "
+        f"[{conv_23.converged_mm - conv_23.band_mm:.4f}, {conv_23.converged_mm + conv_23.band_mm:.4f}]")
+
+    # --- (b) PASS -- the band SHRINKS as the input meshes refine ------------
+    conv_34 = richardson_converged_mm(d_r3, d_r4, mesh_ratio=2.0, order=BOX_ORDER)
+    assert conv_34.order_is_sane, conv_34
+    assert conv_34.band_mm < conv_23.band_mm, (conv_34.band_mm, conv_23.band_mm)
+
+    # --- (c) PASS/FAIL/INCONCLUSIVE verdict wiring, using the (2,3) estimate -
+    v_pass, _ = stiffness_verdict(conv_23, delta_max_mm=conv_23.converged_mm + 10 * conv_23.band_mm)
+    assert v_pass == "pass", v_pass
+    v_fail, _ = stiffness_verdict(conv_23, delta_max_mm=conv_23.converged_mm - 10 * conv_23.band_mm)
+    assert v_fail == "fail", v_fail
+
+    # --- (d) INCONCLUSIVE -- a delta_max landing INSIDE the uncertainty band -
+    # (a part contrived to sit right at the boundary): must refuse to guess,
+    # not silently round to a pass or a fail.
+    delta_max_on_boundary = conv_23.converged_mm   # dead center of the band
+    v_incl, explain_incl = stiffness_verdict(conv_23, delta_max_mm=delta_max_on_boundary)
+    assert v_incl == "inconclusive", v_incl
+    assert "straddle" in explain_incl or "refine" in explain_incl
+
+    # --- (e) INCONCLUSIVE -- a non-monotone (bad) mesh sequence -------------
+    # fine_mm < coarse_mm contradicts the established stiff-side-convergence
+    # property -- order_is_sane must go False, and the verdict must be
+    # inconclusive rather than trusting a bogus extrapolation.
+    bad = richardson_converged_mm(coarse_mm=1.0, fine_mm=0.9, mesh_ratio=2.0, order=BOX_ORDER)
+    assert not bad.order_is_sane, bad
+    v_bad, explain_bad = stiffness_verdict(bad, delta_max_mm=0.95)
+    assert v_bad == "inconclusive", v_bad
+    assert "asymptotic" in explain_bad
+
+    print("\nfea_deflection.py CONVERGED-VERDICT self-tests passed:")
+    print(f"  - Richardson-converged (refine 2,3; order={BOX_ORDER:g}) = "
+          f"{conv_23.converged_mm:.4f} +/- {conv_23.band_mm:.4f}mm, and the INDEPENDENT "
+          f"finer refine=4 value ({d_r4:.4f}mm) falls inside that band;")
+    print(f"  - the band shrinks as inputs refine: (2,3)->{conv_23.band_mm:.4f}mm, "
+          f"(3,4)->{conv_34.band_mm:.4f}mm;")
+    print("  - pass/fail verdicts fire correctly when delta_max is well clear of the band;")
+    print("  - a delta_max landing INSIDE the band returns 'inconclusive', not a guessed "
+          "pass or fail -- the numerical refuse-don't-guess discipline;")
+    print("  - a non-monotone (bad) mesh sequence is caught by the order_is_sane guard "
+          "and also returns 'inconclusive', never a trusted-but-wrong extrapolation.")

@@ -98,7 +98,10 @@ from constraints import (
     manufacturing_floor, bending_strength, tip_stiffness,
     reconcile_thickness, Sized, Infeasible,
 )
-from fea_deflection import fea_tip_deflection_mm
+from fea_deflection import (
+    fea_tip_deflection_mm, fea_tip_deflection_from_solid_mm,
+    richardson_converged_mm, stiffness_verdict,
+)
 
 # The deepest section (as a fraction of reach) still considered a slender
 # "reaching member" rather than a stubby block. If stiffness demands a section
@@ -107,6 +110,71 @@ from fea_deflection import fea_tip_deflection_mm
 # # VERIFY (a first-order rule of thumb; L/t >~ 4 keeps it a member, and the
 # beam model itself is honest to L/t ~ 10).
 SLENDERNESS_MAX_T_OVER_L = 0.25
+
+# ===========================================================================
+# THE SIZER/VALIDATOR RECONCILIATION (increment following the FEA validator,
+# 2026-07-26). SELF-CONSISTENCY, not a safety mechanism (see the module note
+# above): its only job is to make resolve_strut's closed-form sizing
+# conservative enough that a part it sizes reliably passes the FEA
+# conformance check this SAME family runs. The correctness AUTHORITY stays
+# check_strut_conformance's converged, bolt-hole-clamped FEA verdict against
+# the TRUE stated delta_max -- if this knockdown is ever wrong for some
+# proportion, an under-sized part FAILS CONFORMANCE LOUDLY, it does not ship.
+#
+# WHY A KNOCKDOWN IS NEEDED AT ALL (Step-0 diagnostic, run BEFORE either
+# constant below existed): the pre-reconciliation sizer put the sane strut's
+# analytic deflection at 0.998mm against a 1.0mm limit -- right at the
+# boundary. Measured against the TRUE boundary condition (the part is
+# restrained at its 4 NEMA bolt holes, not glued along the whole root face --
+# see fea_deflection.fea_tip_deflection_from_solid_mm's `clamp_holes` mode),
+# the CONVERGED real deflection is ~1.62mm -- a decisive, non-wobbling FAIL,
+# confirmed at three mesh densities (mesh_size 4.3/3.01/2.15mm -> delta
+# 1.6110/1.6161/1.6179mm, monotonic, <0.2% step-to-step by the finest pair).
+# The gap is NOT primarily the ~12-13% "holes soften the root" effect
+# measured in the prior increment (that number held span constant); it is
+# dominated by the bolted root pad genuinely flexing between its two bolt
+# rows under load, which the reach-only analytic idealization has no notion
+# of at all. This is a real, converged, mandatory-to-fix finding -- not a
+# coin-flip mesh artifact.
+#
+# SOLID_CONVERGENCE_ORDER -- the observed order of convergence for gmsh's
+# unstructured tet remeshing of this bolt-hole-clamped solid (measured ONCE,
+# from the Step-0 3-mesh study above: diffs 1.6161-1.6110=0.0051 then
+# 1.6179-1.6161=0.0018, mesh ratio ~1.4 each step -> p = ln(0.0051/0.0018) /
+# ln(1.4) ~ 2.9). # VERIFY -- a property of this mesh generator on this
+# geometry, reused by the routine two-mesh Richardson calls below so routine
+# conformance checks don't repeat a 3-mesh study every time.
+SOLID_CONVERGENCE_ORDER = 2.9
+
+# STIFFNESS_KNOCKDOWN -- resolve_strut sizes the stiffness constraint against
+# delta_max/STIFFNESS_KNOCKDOWN instead of the stated delta_max, so the
+# section comes out thicker than the reach-only closed form alone would give.
+# # VERIFY -- basis: the measured CONVERGED gap (~1.62x, above) between the
+# bolt-hole-clamped hole-aware FEA and the reach-only analytic estimate, on
+# this family's proportions, plus ~23% stated margin (2.0 / 1.62 ~ 1.23).
+# EMPIRICALLY VERIFIED CLOSING THE LOOP (not just asserted): at the resulting
+# ~5.42mm section, the REAL bolt-hole-clamped FEA deflection measures
+# ~0.824mm -- comfortably under the true 1.0mm limit, with the gap ratio
+# still close to the calibration point (~1.65x vs ~1.62x), confirming the
+# scalar knockdown transfers reasonably across this thickness change. It is
+# NOT a physically-derived hole-plus-shear-plus-bolt-flex model -- see the
+# module-level SIZER/VALIDATOR note: a sufficiently different proportion
+# could be under- or over-compensated, which is acceptable ONLY because FEA
+# conformance remains the authority and refuses an under-compensated part.
+STIFFNESS_KNOCKDOWN = 2.0
+
+# Mesh sizes for the FEA-BACKED conformance check (bolt-hole-clamped built
+# solid). A single fast SCREEN mesh is trusted directly when its result is
+# clearly away from delta_max; only near the boundary is a second, finer
+# ESCALATION mesh run and Richardson-extrapolated (converged_mm/band via
+# richardson_converged_mm + stiffness_verdict) for a decisive, mesh-
+# independent verdict. # VERIFY (cost/accuracy trade -- these factors and the
+# trigger margin below are the ones exercised in Step 0's diagnostic and this
+# increment's self-tests, not re-derived from first principles).
+STIFFNESS_SCREEN_MESH_FACTOR = 1.0        # screen mesh_size = this * thickness
+STIFFNESS_ESCALATION_MESH_FACTOR = 0.7    # escalation mesh_size = this * thickness
+STIFFNESS_TRIGGER_MARGIN = 0.30           # escalate when the screen lands within
+                                           # this relative margin of delta_max
 
 
 # ===========================================================================
@@ -263,8 +331,15 @@ def resolve_strut(spec) -> ResolveResult:
                 allow = allowable_stress_mpa(pm["yield_mpa"], sf)
                 cons.append(bending_strength(load_N, reach, width, allow, material, sf))
                 if delta_max is not None and "modulus_mpa" in pm:
+                    # SIZING ONLY: size against a REDUCED effective target so the
+                    # section built from this closed-form estimate reliably passes
+                    # the FEA conformance check this family runs -- see the
+                    # STIFFNESS_KNOCKDOWN module note. The TRUE stated delta_max
+                    # (used below in refusal messages/exits and in conformance)
+                    # is untouched -- never knock down both ends.
+                    effective_delta_max = delta_max / STIFFNESS_KNOCKDOWN
                     cons.append(tip_stiffness(load_N, reach, width, pm["modulus_mpa"],
-                                              delta_max, material))
+                                              effective_delta_max, material))
 
             # Feasibility ceiling: the tighter of the stated envelope and the
             # slenderness limit (a section deeper than this stops being a
@@ -286,15 +361,28 @@ def resolve_strut(spec) -> ResolveResult:
                 # WHY this one governs (the whole point of reconciliation).
                 demands = ", ".join(f"{c.name} {c.required_mm:.2f}mm"
                                     for c in outcome.requirements)
+                # If STIFFNESS governs, the section is a DERIVED FACT of the
+                # reduced (knocked-down) target, not the stated delta_max -- say
+                # so explicitly and name the knockdown + its basis, so this reads
+                # as a defensible, recorded number rather than a hidden fudge.
+                knockdown_note = (
+                    f"; sized against a REDUCED deflection target "
+                    f"({delta_max:g}mm stated / {STIFFNESS_KNOCKDOWN:g}x knockdown = "
+                    f"{delta_max / STIFFNESS_KNOCKDOWN:.3f}mm effective) so the closed-"
+                    f"form sizer reliably passes this family's FEA conformance check "
+                    f"(bolt-hole-clamped root, converged); knockdown basis: measured "
+                    f"~1.6x gap between that FEA and this closed form on this family's "
+                    f"proportions, + margin"
+                    if b.name == "tip_stiffness" else "")
                 if b.role == "derived":
                     values["thickness_mm"] = derived(
                         t, "mm", b.source_type, b.source_id,
-                        f"{b.explain}; it governs over [{demands}]")
+                        f"{b.explain}; it governs over [{demands}]{knockdown_note}")
                 else:
                     values["thickness_mm"] = optimized(
                         t, "mm", b.source_id, b.bound_by,
                         f"{b.explain}; this bound governs over [{demands}] "
-                        f"-> section sized to {t:.2f}mm")
+                        f"-> section sized to {t:.2f}mm{knockdown_note}")
             else:
                 # INFEASIBLE: compute concrete, physically-grounded exits and
                 # surface a principled refusal (never a too-floppy part).
@@ -445,19 +533,23 @@ def check_strut_conformance(part, spec):
                 f"NEMA pattern @ ({hx:.1f},{hy:.1f}) dia {2*hr:.2f}mm", why)
 
     # (c) STIFFNESS CONFORMANCE -- the check no other family has, and as of
-    # this increment FEA-BACKED. Measure the section actually built (width,
-    # thickness from the solid's own bounding box); the AUTHORITATIVE pass/
-    # fail is a validated 3D linear-elastic FEA solve on a box idealization of
-    # that section (`fea_deflection.fea_tip_deflection_mm`), catching an
-    # under-stiff part (e.g. a builder that shipped the manufacturing floor
-    # when stiffness demanded more) on a strictly stronger, geometry-aware
-    # model than the closed form alone. The closed-form analytic estimate is
-    # kept and reported alongside as a cross-check -- expected to agree with
-    # FEA within a stated tolerance ONLY because this family's section is a
-    # plain prismatic bar (see fea_deflection.py's cross-check caveat: a
-    # future non-prismatic section should NOT be expected to preserve this
-    # agreement, and FEA -- never the analytic estimate -- stays the pass/fail
-    # authority regardless).
+    # this increment (following the sizer/validator reconciliation, 2026-07-26)
+    # FEA-BACKED on the ACTUAL BUILT SOLID, clamped at the real bolt-hole
+    # walls (`fea_deflection.fea_tip_deflection_from_solid_mm(..., clamp_holes=...)`)
+    # -- the physically defensible restraint for a clearance-fit bolted root,
+    # NOT an idealized flat face (see that function's docstring). This is a
+    # strictly stronger, geometry-aware model than the closed form: it
+    # captures the holes, the finite (bolted, not glued) root fixity, shear,
+    # and the true 3D section. THE AUTHORITATIVE pass/fail is a CONVERGED
+    # verdict (Richardson extrapolation + an uncertainty band, escalated to
+    # only near the boundary -- see stiffness_verdict/richardson_converged_mm),
+    # never a single mesh's own discretization error. The closed-form
+    # analytic estimate (reach-only, hole-free box) is kept and reported
+    # alongside as a cross-check -- EXPECTED to diverge from this holed,
+    # bolted-root FEA (that is the whole point of this increment: the sizer
+    # is knocked down BECAUSE these two legitimately disagree), scoped
+    # prismatic-bar-only per the module's cross-check caveat -- FEA, never
+    # the analytic estimate, is the authority.
     if E["delta_max"] is not None and E["load_N"] is not None:
         proc = spec.get("process", {})
         pm = PROCESS_MATERIAL.get((proc.get("method"), proc.get("material")))
@@ -467,18 +559,61 @@ def check_strut_conformance(part, spec):
             b_built, t_built = bb.size.Y, bb.size.Z   # the section as MADE
             analytic_delta = cantilever_tip_deflection_mm(
                 E["load_N"], E["reach"], b_built, t_built, E_mod)
-            fea_delta = fea_tip_deflection_mm(
-                E["load_N"], E["reach"], b_built, t_built, E_mod, nu, refine=2)
-            stiff_ok = fea_delta <= E["delta_max"] + 1e-6
-            cross_check_pct = abs(fea_delta - analytic_delta) / analytic_delta
+
+            try:
+                clamp_holes = E["holes"]   # already (x, y, radius) tuples
+                screen_mesh = STIFFNESS_SCREEN_MESH_FACTOR * t_built
+                fea_screen = fea_tip_deflection_from_solid_mm(
+                    part, E["load_N"], E_mod, nu, clamp_holes=clamp_holes,
+                    mesh_size_mm=screen_mesh)
+
+                rel_gap = abs(fea_screen - E["delta_max"]) / E["delta_max"]
+                if rel_gap > STIFFNESS_TRIGGER_MARGIN:
+                    # Away from the boundary -- one mesh is decisive, no need
+                    # to pay for a second solve.
+                    verdict = "pass" if fea_screen <= E["delta_max"] else "fail"
+                    fea_report_mm = fea_screen
+                    verdict_detail = (
+                        f"single-mesh screen (mesh_size={screen_mesh:.2f}mm) is decisive "
+                        f"({rel_gap:.0%} from the limit, > {STIFFNESS_TRIGGER_MARGIN:.0%} "
+                        "trigger margin): "
+                        f"{fea_screen:.4f}mm vs {E['delta_max']:g}mm limit")
+                else:
+                    # Near the boundary -- escalate to a converged, banded
+                    # verdict rather than trust the screen mesh's own error.
+                    fine_mesh = STIFFNESS_ESCALATION_MESH_FACTOR * t_built
+                    fea_fine = fea_tip_deflection_from_solid_mm(
+                        part, E["load_N"], E_mod, nu, clamp_holes=clamp_holes,
+                        mesh_size_mm=fine_mesh)
+                    converged = richardson_converged_mm(
+                        fea_screen, fea_fine, mesh_ratio=screen_mesh / fine_mesh,
+                        order=SOLID_CONVERGENCE_ORDER)
+                    verdict, verdict_reason = stiffness_verdict(converged, E["delta_max"])
+                    fea_report_mm = converged.converged_mm
+                    verdict_detail = (
+                        f"escalated (screen {fea_screen:.4f}mm within "
+                        f"{STIFFNESS_TRIGGER_MARGIN:.0%} of the {E['delta_max']:g}mm limit): "
+                        f"{verdict_reason}")
+                stiff_ok = verdict == "pass"
+            except Exception as e:
+                # Never crash conformance -- an FEA setup failure (e.g. a
+                # tampered part with unrecognizable hole geometry) is itself
+                # a conformance FAILURE, reported, not an uncaught exception.
+                stiff_ok = False
+                verdict = "fail (FEA error)"
+                fea_report_mm = float("nan")
+                verdict_detail = f"FEA could not evaluate this part: {e}"
+
+            cross_check_pct = (abs(fea_report_mm - analytic_delta) / analytic_delta
+                                if fea_report_mm == fea_report_mm else float("nan"))  # NaN-safe
             rep.add("stiffness (tip deflection within allowance)", stiff_ok,
                     f"as-built section must hold tip deflection <= {E['delta_max']:g}mm "
                     f"under ~{E['load_N']:.0f}N at {E['reach']:.0f}mm reach "
-                    "(FEA-backed, authoritative)",
-                    f"as-built {b_built:.2f}x{t_built:.2f}mm section: FEA deflects "
-                    f"~{fea_delta:.3f}mm (limit {E['delta_max']:g}mm); analytic "
-                    f"cross-check ~{analytic_delta:.3f}mm ({cross_check_pct:.1%} apart, "
-                    "prismatic-bar-only comparison)")
+                    "(FEA-backed, bolt-hole-clamped, converged, authoritative)",
+                    f"verdict={verdict}: {verdict_detail}; as-built {b_built:.2f}x"
+                    f"{t_built:.2f}mm section; analytic cross-check (reach-only box) "
+                    f"~{analytic_delta:.3f}mm ({cross_check_pct:.1%} apart -- expected to "
+                    "diverge: holed+bolted-root FEA vs a plain hole-free box)")
 
     return rep
 
@@ -504,16 +639,42 @@ if __name__ == "__main__":
     assert tv.driven_by.role == "optimized", tv.driven_by.role
     assert tv.driven_by.bound_by == "tip_deflection <= delta_max", tv.driven_by.bound_by
     assert tv.value > 3.0, tv.value
-    assert 4.1 < tv.value < 4.5, tv.value    # ~4.30mm at the NEMA17 root width
+    # ~5.42mm at the NEMA17 root width -- thicker than the pre-reconciliation
+    # ~4.30mm because resolve_strut now sizes against a KNOCKED-DOWN effective
+    # delta_max (see STIFFNESS_KNOCKDOWN), not the raw 1.0mm stated limit.
+    assert 5.3 < tv.value < 5.6, tv.value
 
-    # PROOF the old behaviour would have sagged: a 3.0mm floor section at this
-    # reach/load exceeds the 1.0mm allowance, but the reconciled section does not.
+    # ---- PASS -- the knockdown is RECORDED, not magic ------------------------
+    # A future refactor that silently drops the knockdown must be visible: the
+    # provenance explanation names the reduced target, the knockdown value, and
+    # its basis (this is the ONLY place that assertion belongs -- it is about
+    # the STRING, not a number, so it can't be expressed as a numeric bound).
+    expl = tv.driven_by.explanation
+    assert "REDUCED deflection target" in expl, expl
+    assert f"{STIFFNESS_KNOCKDOWN:g}x knockdown" in expl, expl
+    assert "basis" in expl, expl
+
     # Width is DERIVED from the reasons (NEMA17: max(footprint 42.3, 31+2*6)=43.0),
-    # not hardcoded -- so the proof uses the same section the part is actually built to.
+    # not hardcoded -- so downstream proofs use the same section the part is
+    # actually built to.
     b_sane = max(res.values["footprint_mm"].value,
                  res.values["hole_spacing_mm"].value + 2 * res.values["edge_margin_mm"].value)
     E_pla = PROCESS_MATERIAL[("FDM", "PLA")]["modulus_mpa"]
     nu_pla = PROCESS_MATERIAL[("FDM", "PLA")]["poisson_ratio"]
+
+    # ---- TAMPER -- the sizer actually got more conservative ------------------
+    # (guards a silent refactor that drops the knockdown): the SAME spec sized
+    # WITHOUT the knockdown (effective_delta_max == stated delta_max) must give
+    # a strictly thinner section. This directly exercises constraints.tip_stiffness
+    # with the un-knocked-down value -- if a future edit removes the knockdown
+    # from resolve_strut, this assertion (comparing against the CURRENT sized
+    # value) goes red, since tv.value would silently drop back to ~4.30mm.
+    from beam_deflection import min_thickness_for_deflection_mm
+    t_without_knockdown = min_thickness_for_deflection_mm(40.0, 40.0, b_sane, E_pla, 1.0)
+    assert tv.value > t_without_knockdown * 1.2, (tv.value, t_without_knockdown)
+
+    # PROOF the old behaviour would have sagged: a 3.0mm floor section at this
+    # reach/load exceeds the 1.0mm allowance, but the reconciled section does not.
     floor_delta = cantilever_tip_deflection_mm(40.0, 40.0, b_sane, 3.0, E_pla)
     built_delta = cantilever_tip_deflection_mm(40.0, 40.0, b_sane, tv.value, E_pla)
     assert floor_delta > 1.0, floor_delta       # the floor part would sag
@@ -548,6 +709,39 @@ if __name__ == "__main__":
     names = {c.name for c in repS.checks}
     assert "stiffness (tip deflection within allowance)" in names   # the new check ran
 
+    # ---- PASS -- the headline property: the sane strut passes its own -------
+    # CONVERGED, bolt-hole-clamped FEA validator robustly, not by luck. The
+    # sane case sits close enough to the true 1.0mm limit (screen ~0.82mm)
+    # that it MUST escalate past the single-mesh screen to the Richardson
+    # verdict -- assert that actually happened (not just that the boolean
+    # came out True), and that the converged worst-case still clears the
+    # limit with real margin, exactly the property the pre-reconciliation
+    # engine could NOT guarantee (analytic sat at 0.998mm against 1.0mm;
+    # the true bolt-hole-clamped deflection was ~1.62mm, a silent FAIL).
+    stiff_check = next(c for c in repS.checks if c.name.startswith("stiffness"))
+    assert "escalated" in stiff_check.detail, stiff_check.detail
+    assert "verdict=pass" in stiff_check.detail, stiff_check.detail
+
+    # ---- PASS -- verify the SAME conclusion holds at a materially finer -----
+    # escalation mesh too, i.e. it is not a coincidence of one particular
+    # mesh-size pair (the "refine 2 AND 3 AND 4, no wobble" property, adapted
+    # to this path's mesh-size-driven refinement rather than MeshTet's
+    # integer `refine` levels).
+    holes_S = [(hx, hy, valsS["hole_dia_mm"].value / 2) for hx, hy in layoutS["hole_xy"]]
+    d_screen = fea_tip_deflection_from_solid_mm(
+        partS, valsS["design_load_N"].value, E_pla, nu_pla,
+        clamp_holes=holes_S, mesh_size_mm=tv.value * STIFFNESS_SCREEN_MESH_FACTOR)
+    d_extra_fine = fea_tip_deflection_from_solid_mm(
+        partS, valsS["design_load_N"].value, E_pla, nu_pla,
+        clamp_holes=holes_S, mesh_size_mm=tv.value * 0.5)
+    converged_extra = richardson_converged_mm(
+        d_screen, d_extra_fine, mesh_ratio=STIFFNESS_SCREEN_MESH_FACTOR / 0.5,
+        order=SOLID_CONVERGENCE_ORDER)
+    assert converged_extra.order_is_sane, converged_extra
+    assert converged_extra.converged_mm + converged_extra.band_mm <= 1.0, (
+        "the sane strut must clear the true 1.0mm limit at a materially finer "
+        f"mesh too, not just the routine escalation pair: {converged_extra}")
+
     # ---- DRONE-CLASS SPEC: too long to be stiff -> REFUSED with exits ---------
     drone = {"mount": {"nema": "NEMA17"},
              "process": {"method": "FDM", "material": "PLA"},
@@ -566,8 +760,10 @@ if __name__ == "__main__":
         assert "proportion_not_stiff" in str(e)
 
     # the SAME proportion is buildable once the envelope is deep enough (the
-    # refusal is about proportion-vs-limit, not a hard 'no').
-    ok_env = {**drone, "requirements": {**drone["requirements"], "envelope_depth_mm": 45.0}}
+    # refusal is about proportion-vs-limit, not a hard 'no'). Deeper than the
+    # pre-knockdown increment needed (~45mm) because the knocked-down effective
+    # delta_max demands a thicker section for the same reach/load.
+    ok_env = {**drone, "requirements": {**drone["requirements"], "envelope_depth_mm": 60.0}}
     assert resolve_strut(ok_env).ok(), "a deep enough envelope makes it feasible"
 
     # ---- unknown mount / process are surfaced, never guessed -----------------

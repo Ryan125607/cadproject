@@ -33,13 +33,21 @@ Embodied-CAD territory and a different problem). It is a 1-D engineering-bound
 reconciler over one free design variable -- the smallest honest thing that
 turns "derive" into "reconcile a constraint SET, or refuse." The section-sizing
 physics themselves stay owned elsewhere (rules.py owns the strength bound;
-beam_deflection.py owns the stiffness bound); this module owns only the
-reconciliation and the infeasibility logic, and restates none of that physics.
+beam_deflection.py owns the stiffness bound; buckling.py owns the buckling
+bound, added the same way in the column-family increment, 2026-07-26); this
+module owns only the reconciliation and the infeasibility logic, and restates
+none of that physics.
 
 The seam for later: reconcile_thickness takes the constraints as data, so a
 future coupled case that no longer has a closed form can supply constraints
 whose required_mm is computed by a numeric optimizer (or by FEA) without
-changing this interface. The spike stays closed-form; the seam is real.
+changing this interface. The spike stays closed-form; the seam is real. The
+column family (2026-07-26) is the first PROOF of that seam beyond the strut:
+`axial_crushing` and `euler_buckling` feed the SAME, still-unedited
+reconcile_thickness -- the reconciler does not know or care that "buckling"
+is a fundamentally different physical mechanism (geometric instability, not
+material yield) than the strength/stiffness bounds it already reconciled; it
+only ever compares `required_mm` numbers and reports the largest.
 """
 
 from __future__ import annotations
@@ -139,6 +147,58 @@ def tip_stiffness(load_N: float, reach_mm: float, width_mm: float,
         explain=(f"thinnest section keeping first-order tip deflection under "
                  f"{delta_max_mm:g}mm ({material}, ~{load_N:.0f}N at "
                  f"{reach_mm:.0f}mm reach)"))
+
+
+def axial_crushing(load_N: float, allowable_mpa: float, material: str,
+                   sf: float) -> ThicknessConstraint:
+    """Thinnest SOLID SQUARE section side that keeps axial (compressive)
+    stress under yield/SF -- the CRUSHING bound (increment following FEA-
+    grounded sizing, 2026-07-26, the first coupled-failure-mode increment).
+
+    sigma = P/A = P/s^2 <= allowable  =>  s >= sqrt(P/allowable).
+
+    Uses rules.allowable_stress_mpa (the STRENGTH owner, same yield/SF
+    arithmetic bending_strength already uses) -- called by the caller to
+    produce `allowable_mpa`, not re-derived here.
+    """
+    if allowable_mpa <= 0:
+        s = float("inf")
+    else:
+        s = (load_N / allowable_mpa) ** 0.5
+    return ThicknessConstraint(
+        name="axial_crushing",
+        required_mm=s,
+        role="optimized", source_type="objective", source_id="minimize_mass",
+        bound_by="axial_stress <= yield/SF",
+        explain=(f"thinnest solid square section keeping axial (compressive) "
+                 f"stress under yield/SF ({material}, ~{load_N:.0f}N, SF {sf:g}, "
+                 f"allowable {allowable_mpa:.0f}MPa)"))
+
+
+def euler_buckling(load_N: float, length_mm: float, K: float, modulus_mpa: float,
+                   sf_buckling: float, material: str) -> ThicknessConstraint:
+    """Thinnest SOLID SQUARE section side whose Euler critical load, divided
+    by sf_buckling, still carries load_N -- the BUCKLING bound (increment
+    following FEA-grounded sizing, 2026-07-26).
+
+    Uses buckling.min_dimension_for_buckling_mm (the BUCKLING owner). ONLY
+    VALID where the caller has already confirmed the section lands in the
+    SLENDER regime (buckling.buckling_regime) -- this constructor does not
+    check that itself (it has no way to, since the regime depends on the
+    section this very constraint helps size); the family is responsible for
+    the model-validity gate, exactly as documented in buckling.py.
+    """
+    from buckling import min_dimension_for_buckling_mm
+    s = min_dimension_for_buckling_mm(load_N, length_mm, K, modulus_mpa, sf_buckling)
+    return ThicknessConstraint(
+        name="euler_buckling",
+        required_mm=s,
+        role="optimized", source_type="objective", source_id="minimize_mass",
+        bound_by="axial_load <= P_cr(Euler)/SF_buckling",
+        explain=(f"thinnest solid square section keeping the axial load under "
+                 f"the Euler critical load / SF_buckling ({material}, "
+                 f"~{load_N:.0f}N at {length_mm:.0f}mm length, K={K:g}, "
+                 f"SF_buckling {sf_buckling:g})"))
 
 
 # ===========================================================================
@@ -299,6 +359,47 @@ if __name__ == "__main__":
     except ValueError:
         pass
 
+    # =====================================================================
+    # CASE 6/7 -- the COLUMN family's constraint constructors (increment
+    # following FEA-grounded sizing, 2026-07-26): axial_crushing and
+    # euler_buckling, fed to the SAME, still-unedited reconcile_thickness.
+    # Proves the reconciler's seam holds for a genuinely different physical
+    # MECHANISM (geometric instability, not bending/deflection) with zero
+    # changes to reconcile_thickness itself.
+    # =====================================================================
+    E_steel, sigma_y_steel = 200_000.0, 370.0
+    sf_steel, sfb_steel = 2.0, 3.0
+    allow_steel = sigma_y_steel / sf_steel
+    P_col = 5000.0
+
+    # CASE 6: BUCKLING binds (a slender column, L=400mm) -- crushing alone
+    # (~5.20mm) would leave this column able to carry only ~751N before
+    # elastic buckling, far under the 5000N design load (verified in
+    # buckling.py's own reconnaissance) -- buckling must win here.
+    cons6 = [
+        manufacturing_floor(1.0, "CNC", "steel"),
+        axial_crushing(P_col, allow_steel, "steel", sf_steel),
+        euler_buckling(P_col, 400.0, 1.0, E_steel, sfb_steel, "steel"),
+    ]
+    r6 = reconcile_thickness(cons6)
+    assert isinstance(r6, Sized)
+    assert r6.binding.name == "euler_buckling", f"expected buckling to bind, got {r6.binding.name}"
+    assert r6.binding.bound_by == "axial_load <= P_cr(Euler)/SF_buckling"
+    d6 = {c.name: c.required_mm for c in r6.requirements}
+    assert d6["euler_buckling"] > d6["axial_crushing"] > d6["manufacturing_floor"], d6
+
+    # CASE 7: CRUSHING binds (a short column, L=30mm) -- the binder genuinely
+    # flips, proving this is a real reconciliation, not buckling always winning.
+    cons7 = [
+        manufacturing_floor(1.0, "CNC", "steel"),
+        axial_crushing(P_col, allow_steel, "steel", sf_steel),
+        euler_buckling(P_col, 30.0, 1.0, E_steel, sfb_steel, "steel"),
+    ]
+    r7 = reconcile_thickness(cons7)
+    assert isinstance(r7, Sized)
+    assert r7.binding.name == "axial_crushing", f"expected crushing to bind, got {r7.binding.name}"
+    assert r7.binding.bound_by == "axial_stress <= yield/SF"
+
     print("constraints.py self-tests passed: the reconciler picks the correct "
           "binding constraint across a SET (floor / strength / stiffness) and the "
           "binder genuinely flips with the proportions; the headline case has "
@@ -306,4 +407,8 @@ if __name__ == "__main__":
           "single-inequality engine would have shipped 3.0mm and sagged); an "
           "over-long proportion returns a structured Infeasible naming stiffness; "
           "the same proportion is feasible in a deeper envelope; sections round "
-          "UP so a built part never violates its own limit.")
+          "UP so a built part never violates its own limit; and (2026-07-26) the "
+          "SAME unedited reconciler correctly picks BUCKLING over crushing for a "
+          "slender column and CRUSHING over buckling for a short one -- the seam "
+          "holds for a genuinely different failure mechanism, not just a bigger "
+          "bending/deflection number.")

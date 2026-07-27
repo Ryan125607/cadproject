@@ -106,6 +106,22 @@ OWNERSHIP = {
     # verdict machinery. See CODEBASE_MAP.md Layer 2.
     "richardson_converged_mm":          {"fea_deflection.py"},
     "stiffness_verdict":                {"fea_deflection.py"},
+    # buckling + column family (increment following FEA-grounded sizing,
+    # 2026-07-26): buckling.py is a DECLARED, independent model owner (the
+    # buckling/geometric-instability counterpart to beam_deflection.py's
+    # deflection model and rules.py's stress model -- reuses
+    # beam_deflection.rect_second_moment_mm4 for I, restates no section-
+    # property math). constraints.py gains two constructors (axial_crushing,
+    # euler_buckling) feeding the UNCHANGED reconcile_thickness. column_family.py
+    # is the new part-surface family. See CODEBASE_MAP.md Layer 2 / Layer 5.
+    "euler_critical_load_N":            {"buckling.py"},
+    "min_dimension_for_buckling_mm":    {"buckling.py"},
+    "buckling_regime":                  {"buckling.py"},
+    "axial_crushing":                   {"constraints.py"},
+    "euler_buckling":                   {"constraints.py"},
+    "resolve_column":                   {"column_family.py"},
+    "build_column":                     {"column_family.py"},
+    "check_column_conformance":         {"column_family.py"},
     "sku_to_spec":          {"catalog.py"},
     "sku_info":             {"catalog.py"},
     "list_skus":            {"catalog.py"},

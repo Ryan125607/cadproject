@@ -78,9 +78,15 @@ CATALOG = [
 # belong in this container-safe gate. strut_family.py is NOT here -- it builds
 # real geometry, so it follows the SAME purity rule as plate_family / day3_bracket
 # and closes on the user machine directly (`py -3.12 strut_family.py`).
+# buckling.py joined 2026-07-26 (the buckling/column-family increment) -- also
+# PURE (stdlib only, reuses beam_deflection.rect_second_moment_mm4, no kernel).
+# column_family.py is NOT here for the same reason strut_family.py isn't --
+# builds real geometry, closes on the user machine directly
+# (`py -3.12 column_family.py`).
 CONSTRAINT_SPINE = [
     ("beam_deflection", ["beam_deflection.py"]),   # the stiffness (deflection) model
     ("constraints",     ["constraints.py"]),       # the binding-constraint reconciler
+    ("buckling",        ["buckling.py"]),          # the buckling (geometric-instability) model
 ]
 
 
